@@ -13,8 +13,9 @@ net80211 reference; Linux `mt76` is used as the hardware protocol reference.
   patch image, with FreeBSD `firmware_get()`/`firmware_put()` ownership.
 * Native busdma-backed WFDMA TX, firmware-download, MCU event, and ordinary RX
   rings. The MT7902-specific layout uses RX event ring 0, data RX ring 2,
-  four access-category data TX rings 0-3, MCU-WM TX ring 15, and
-  firmware-download TX ring 16.
+  one 2048-entry band-0 data TX ring on queue 0, MCU-WM TX ring 15, and
+  firmware-download TX ring 16. The four WME access categories share the data
+  ring and are selected in the Connac2 TXD.
 * MSI/legacy interrupt setup, MCU event processing, serialized
   response-bearing MCU transactions (the firmware exposes one response
   mailbox), sequence-matched response wakeups, PCIe MCU RX-wake handling, and native firmware download commands.
@@ -62,10 +63,13 @@ net80211 reference; Linux `mt76` is used as the hardware protocol reference.
   frames are tapped only to monitor listeners. TX reports channel metadata.
   TSFT and PHY rate fields are deliberately omitted until the RX descriptor's
   TSF/rate information is decoded.
-* Four Connac2 access-category TX rings mapped from FreeBSD WME ACs, plus a
-  native WME update callback that programs per-AC EDCA contention parameters
-  through CE `SET_EDCA_PARMS`. The 32-byte hardware TXP carries the payload
-  DMA pointer and 12-bit frame length separately from the 32-byte TXWI.
+* One 2048-entry Connac2 band-0 data TX ring on WFDMA queue 0, shared by
+  all four FreeBSD WME access categories; the AC is encoded in TXD0.QIDX and
+  the native WME callback programs per-AC EDCA contention parameters through
+  CE `SET_EDCA_PARMS`. The 8192-entry firmware token table is independent of
+  descriptor indices, so a DMA-completed descriptor can be reused while its
+  packet remains pending for TX_FREE. The 32-byte hardware TXP carries the
+  payload DMA pointer and 12-bit frame length separately from the 32-byte TXWI.
   TX submissions are asynchronous: the driver reclaims a slot only after its
   DMA-done bit is visible, and TX-done/TX_FREE events resume a queue that hits
   backpressure. This avoids serially waiting for every descriptor before
@@ -200,16 +204,19 @@ The following are known port deltas, not claims of upstream equivalence:
 
 | Area | Linux MT7902 reference at `87b67aa8` | Current FreeBSD implementation |
 |---|---|---|
-| Data TX ring | One 2048-descriptor band-0 data ring; logical AC queues share it | Four physical AC rings, 256 descriptors each |
-| TX token table | 8192 tokens | 1024 pending slots (4 × 256) |
+| Data TX ring | One 2048-descriptor band-0 data ring; logical AC queues share it | One 2048-descriptor band-0 data ring; AC is encoded in TXD0.QIDX |
+| TX token table | 8192 tokens | 8192 pending tokens, allocated independently of DMA ring slots |
 | RX buffer size | 2048 bytes | 4096 bytes |
 | RX data ring | 1536 descriptors | 1536 descriptors |
 | RX event ring | MT7902-specific 512 descriptors | 512 descriptors |
 | MCU-WM queue | Hardware queue 15; no MCU-WA RX ring | Queue 15; no MCU-WA RX ring |
 | Firmware-download queue | Hardware queue 16 | Queue 16 |
 
-The TX ring/token layout and RX buffer size should be reconciled against the
-pinned Linux implementation before calling the DMA port upstream-equivalent.
+The MT7902 TX ring geometry and token capacity now match the Linux reference
+(2048 band-0 descriptors and 8192 TX tokens). The FreeBSD implementation
+retains a 4096-byte DMA buffer per TX descriptor; its RX buffer allocation
+also differs from the Linux 2048-byte buffer and needs separate memory and
+throughput validation. Matching ring geometry is not full TX-path parity.
 The current four-ring layout is retained as a FreeBSD implementation choice
 until the descriptor/queue mapping is changed and validated on the device.
 

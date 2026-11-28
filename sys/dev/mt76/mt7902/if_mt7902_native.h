@@ -57,9 +57,15 @@
 #define MT7902_FW_PATCH	"mediatek/WIFI_MT7902_patch_mcu_1_1_hdr.bin"
 #define MT7902_FW_BT	"mediatek/BT_RAM_CODE_MT7902_1_1_hdr.bin"
 #define MT7902_FW_MAX_REGIONS	32
-#define MT7902_TX_RING_SIZE	256
-#define MT7902_TX_DATA_QUEUES	4
-#define MT7902_TX_PENDING_COUNT	(MT7902_TX_DATA_QUEUES * MT7902_TX_RING_SIZE)
+/*
+ * MT7902 uses one band-0 WFDMA data ring for all four logical WME ACs.
+ * Keep descriptor capacity and firmware TX_FREE tokens independent: a
+ * descriptor can be DMA-done and reusable before its TX_FREE token returns.
+ */
+#define MT7902_TX_RING_SIZE	2048
+#define MT7902_TX_DATA_QUEUES	1
+#define MT7902_TX_AC_COUNT	4
+#define MT7902_TX_PENDING_COUNT	8192
 #define MT7902_RX_RING_SIZE	1536
 #define MT7902_MCU_TX_RING_SIZE	256
 #define MT7902_FWDL_TX_RING_SIZE	128
@@ -325,6 +331,7 @@ struct mt7902_softc {
 	struct mt7902_ring	rx_data;
 	struct mt7902_ring	rx_event;
 	struct mt7902_tx_pending tx_pending[MT7902_TX_PENDING_COUNT];
+	uint16_t		tx_pending_next;
 	uint64_t		tx_pending_count;
 	uint64_t		tx_raw_count;
 	uint64_t		tx_raw_reject_count;

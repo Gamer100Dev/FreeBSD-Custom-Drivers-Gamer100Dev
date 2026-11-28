@@ -2121,11 +2121,15 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	has_tx_params = ieee80211_get_xmit_params(m, &tx_params) == 0;
 	noack = has_tx_params &&
 	    (tx_params.ibp_flags & IEEE80211_BPF_NOACK) != 0;
-	/* FreeBSD WME order is BE/BK/VI/VO; Connac2 LMAC is reversed. */
+	/*
+	 * FreeBSD WME order is BE/BK/VI/VO; Connac2 LMAC is reversed.
+	 * MT7902 has one band-0 WFDMA data ring: the AC remains encoded in
+	 * TXD0.QIDX and must not select a separate physical DMA ring.
+	 */
 	queue = 3 - (has_tx_params ? tx_params.ibp_pri : M_WME_GETAC(m));
-	if (queue < 0 || queue >= MT7902_TX_DATA_QUEUES)
+	if (queue < 0 || queue >= MT7902_TX_AC_COUNT)
 		return (EINVAL);
-	ring = &sc->tx_data[queue];
+	ring = &sc->tx_data[0];
 	/* Record the pre-encapsulation 802.11 frame for BPF/radiotap users. */
 	if (ni != NULL && ieee80211_radiotap_active_vap(ni->ni_vap)) {
 		sc->tx_tap.wt_flags = 0;
@@ -2179,8 +2183,23 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	idx = ring->head;
 	desc = &ring->desc[idx];
 	buf = &ring->buf[idx];
-	msdu_id = (uint16_t)(queue * MT7902_TX_RING_SIZE + idx);
-	if (sc->tx_pending[msdu_id].active) {
+
+	/*
+	 * Allocate a firmware token independently of the WFDMA descriptor.
+	 * The TX worker is single-threaded; TX_FREE only releases tokens, so a
+	 * free candidate remains free while this packet is being prepared.
+	 * Check before CCMP encapsulation so backpressure never requeues an
+	 * already-encrypted mbuf.
+	 */
+	msdu_id = sc->tx_pending_next;
+	for (i = 0; i < MT7902_TX_PENDING_COUNT; i++) {
+		if (!sc->tx_pending[msdu_id].active)
+			break;
+		msdu_id++;
+		if (msdu_id == MT7902_TX_PENDING_COUNT)
+			msdu_id = 0;
+	}
+	if (i == MT7902_TX_PENDING_COUNT) {
 		mtx_unlock(&sc->mtx);
 		return (EBUSY);
 	}
@@ -2389,10 +2408,14 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	sc->tx_pending[msdu_id].m = m;
 	sc->tx_pending[msdu_id].ni = ni;
 	sc->tx_pending[msdu_id].active = true;
+	sc->tx_pending_next = msdu_id + 1;
+	if (sc->tx_pending_next == MT7902_TX_PENDING_COUNT)
+		sc->tx_pending_next = 0;
 	sc->tx_pending_count++;
 	sc->tx_submit_count++;
 	ring->head = (idx + 1) % ring->ndesc;
-	*kick_mask |= 1U << queue;
+	/* All four WME ACs share physical WFDMA data queue 0. */
+	*kick_mask |= 1U;
 	mtx_unlock(&sc->mtx);
 
 	/* The DMA buffer remains device-owned until its descriptor-done event. */
