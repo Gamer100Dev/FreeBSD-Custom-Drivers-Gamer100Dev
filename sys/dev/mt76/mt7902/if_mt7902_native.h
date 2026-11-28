@@ -116,6 +116,7 @@
 #define MT7902_DMA_DESC_LAST	(1U << 30)
 #define MT7902_DMA_LEN_MASK	0x3fffU
 #define MT7902_TXP_LEN_MASK	0x0fffU
+#define MT7902_TXP_MAX_LEN	(MT7902_TXP_LEN_MASK * MT7902_TXP_MAX_SEGS)
 #define MT7902_DMA_LEN_SHIFT	16
 
 /* Per-scan RX drop accounting; keep values stable for diagnostic output. */
@@ -489,6 +490,7 @@ void mt7902_net80211_detach(struct mt7902_softc *);
 int mt7902_sysctl_init(struct mt7902_softc *);
 int mt7902_set_channel(struct mt7902_softc *, struct ieee80211_channel *);
 void mt7902_tx_task(void *, int);
+void mt7902_tx_reclaim(struct mt7902_softc *);
 void mt7902_tx_pending_drain(struct mt7902_softc *);
 
 #endif

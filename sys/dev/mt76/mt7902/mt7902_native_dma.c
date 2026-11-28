@@ -136,7 +136,7 @@ mt7902_ring_alloc(struct mt7902_softc *sc, struct mt7902_ring *ring,
 	if (!is_rx && qid == 0) {
 		error = bus_dma_tag_create(sc->dmat, 1, 0,
 		    BUS_SPACE_MAXADDR_32BIT, BUS_SPACE_MAXADDR, NULL, NULL,
-		    MT7902_TXP_LEN_MASK, MT7902_TXP_MAX_SEGS,
+		    MT7902_TXP_MAX_LEN, MT7902_TXP_MAX_SEGS,
 		    MT7902_TXP_LEN_MASK, 0, NULL, NULL, &ring->tx_pkt_tag);
 		if (error != 0)
 			goto fail;
@@ -383,12 +383,15 @@ mt7902_dma_stop(struct mt7902_softc *sc)
 			DELAY(10000);
 		}
 	}
-	/* IRQ and TX tasks are drained by irq_teardown() at callers. */
-	mt7902_tx_pending_drain(sc);
+	/*
+	 * IRQ and TX tasks are drained by irq_teardown() at callers. Unmap
+	 * outstanding payload DMA before tx_pending_drain() releases mbufs.
+	 */
 	for (i = 0; i < MT7902_TX_DATA_QUEUES; i++)
 		mt7902_ring_free(&sc->tx_data[i]);
 	mt7902_ring_free(&sc->tx_mcu);
 	mt7902_ring_free(&sc->tx_fwdl);
 	mt7902_ring_free(&sc->rx_data);
 	mt7902_ring_free(&sc->rx_event);
+	mt7902_tx_pending_drain(sc);
 }

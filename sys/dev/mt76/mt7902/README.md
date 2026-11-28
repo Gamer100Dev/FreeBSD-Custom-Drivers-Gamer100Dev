@@ -71,8 +71,10 @@ net80211 reference; Linux `mt76` is used as the hardware protocol reference.
   packet remains pending for TX_FREE. The 32-byte hardware TXP carries up to
   four segments mapped directly from the mbuf chain, each with a 12-bit length
   and a last-segment bit; only the 32-byte TXWI/TXP is stored in the permanent
-  per-descriptor DMA buffer. Chains exceeding four DMA segments are defragmented
-  once before mapping.
+  per-descriptor DMA buffer. DMA mappings are reclaimed on descriptor-done,
+  before firmware TX_FREE releases the mbuf. Chains exceeding four DMA segments
+  are defragmented once before mapping; total payload length can span all four
+  segment slots.
   TX submissions are asynchronous: the driver reclaims a slot only after its
   DMA-done bit is visible, and TX-done/TX_FREE events resume a queue that hits
   backpressure. This avoids serially waiting for every descriptor before

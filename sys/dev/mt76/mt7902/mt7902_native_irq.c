@@ -761,6 +761,8 @@ mt7902_rx_tx_free(struct mt7902_softc *sc, const uint8_t *data, size_t len)
 		return;
 	}
 
+	/* Match mt76: reclaim completed DMA descriptors before TX_FREE tokens. */
+	mt7902_tx_reclaim(sc);
 	for (processed = 0; processed < expected; processed++) {
 		if (offset + sizeof(uint32_t) > len) {
 			mtx_lock(&sc->mtx);

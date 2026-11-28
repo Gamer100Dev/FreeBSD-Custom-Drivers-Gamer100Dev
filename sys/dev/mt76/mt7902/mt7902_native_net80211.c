@@ -2185,6 +2185,24 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	buf = &ring->buf[idx];
 
 	/*
+	 * Observe WFDMA completion while holding the same lock used by the
+	 * reclaim worker. Do this before CCMP encapsulation so EBUSY never
+	 * requeues an already-encrypted mbuf.
+	 */
+	bus_dmamap_sync(ring->desc_tag, ring->desc_map,
+	    BUS_DMASYNC_POSTREAD | BUS_DMASYNC_POSTWRITE);
+	control = le32toh(desc->control);
+	if ((control & MT7902_DMA_DESC_DONE) == 0) {
+		bus_dmamap_sync(ring->desc_tag, ring->desc_map,
+		    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
+		sc->tx_dma_busy++;
+		mtx_unlock(&sc->mtx);
+		return (EBUSY);
+	}
+	bus_dmamap_sync(ring->desc_tag, ring->desc_map,
+	    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
+
+	/*
 	 * Allocate a firmware token independently of the WFDMA descriptor.
 	 * The TX worker is single-threaded; TX_FREE only releases tokens, so a
 	 * free candidate remains free while this packet is being prepared.
@@ -2210,25 +2228,6 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	debug = sc->rx_debug;
 	scanning = sc->scan_active;
 	mtx_unlock(&sc->mtx);
-
-	/*
-	 * Reclaim only descriptors the device has already returned.  TX is
-	 * asynchronous: waiting here would serialize submissions and hold up the
-	 * queue worker.  TX-done interrupts and TX_FREE events restart the worker
-	 * when a ring slot or firmware token becomes available.
-	 */
-	bus_dmamap_sync(ring->desc_tag, ring->desc_map,
-	    BUS_DMASYNC_POSTREAD | BUS_DMASYNC_POSTWRITE);
-	control = le32toh(desc->control);
-	if ((control & MT7902_DMA_DESC_DONE) == 0) {
-		/* WFDMA still owns this descriptor; return it to device access. */
-		bus_dmamap_sync(ring->desc_tag, ring->desc_map,
-		    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
-		mtx_lock(&sc->mtx);
-		sc->tx_dma_busy++;
-		mtx_unlock(&sc->mtx);
-		return (EBUSY);
-	}
 
 	/*
 	 * Check for a reusable WFDMA slot before changing the packet. In
@@ -2262,64 +2261,74 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	}
 	len = m->m_pkthdr.len;
 	if (len < sizeof(struct ieee80211_frame_cts) ||
-	    MT7902_TXD_LEN > buf->len || len > MT7902_TXP_LEN_MASK)
+	    MT7902_TXD_LEN > buf->len || len > MT7902_TXP_MAX_LEN)
 		return (EMSGSIZE);
 
 	/*
-	 * The descriptor-done bit is the DMA lifetime boundary for this slot.
-	 * Release the previous payload mapping only after WFDMA has finished
-	 * reading it; firmware TX_FREE may arrive later and owns only the mbuf
-	 * completion/token lifetime.
+	 * Reacquire the TX lock and map the packet only after verifying that
+	 * this producer slot is still current. DMA mapping uses BUS_DMA_NOWAIT;
+	 * keeping publication and map ownership under sc->mtx prevents TX_FREE
+	 * cleanup from unloading a map in the middle of TXP construction.
 	 */
+	mtx_lock(&sc->mtx);
+	if (ring->head != idx) {
+		mtx_unlock(&sc->mtx);
+		return (EBUSY);
+	}
+	bus_dmamap_sync(ring->desc_tag, ring->desc_map,
+	    BUS_DMASYNC_POSTREAD | BUS_DMASYNC_POSTWRITE);
+	control = le32toh(desc->control);
+	if ((control & MT7902_DMA_DESC_DONE) == 0) {
+		bus_dmamap_sync(ring->desc_tag, ring->desc_map,
+		    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
+		sc->tx_dma_busy++;
+		mtx_unlock(&sc->mtx);
+		return (EBUSY);
+	}
+	bus_dmamap_sync(ring->desc_tag, ring->desc_map,
+	    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
+
+	/* The previous mapping is safe to release only after descriptor DONE. */
 	if (buf->tx_map_loaded) {
 		bus_dmamap_sync(ring->tx_pkt_tag, buf->tx_map,
 		    BUS_DMASYNC_POSTWRITE);
 		bus_dmamap_unload(ring->tx_pkt_tag, buf->tx_map);
 		buf->tx_map_loaded = false;
 	}
+	if (buf->dma_pending) {
+		bus_dmamap_sync(ring->buf_tag, buf->map, BUS_DMASYNC_POSTWRITE);
+		buf->dma_pending = false;
+	}
 
 	/*
-	 * Map the post-crypto mbuf chain directly into the Connac2 TXP. Linux
-	 * mt76 maps skb fragments instead of copying the whole frame into a
-	 * per-descriptor bounce buffer. If the mbuf has too many fragments,
-	 * defragment it once and retry with the four-segment limit.
+	 * Map the post-crypto mbuf chain directly into the Connac2 TXP. If the
+	 * mbuf has too many segments, defragment it once and retry.
 	 */
 	tx_nsegs = 0;
 	error = bus_dmamap_load_mbuf_sg(ring->tx_pkt_tag, buf->tx_map, m,
 	    tx_segs, &tx_nsegs, BUS_DMA_NOWAIT);
 	if (error == EFBIG) {
 		m2 = m_defrag(m, M_NOWAIT);
-		if (m2 == NULL)
+		if (m2 == NULL) {
+			mtx_unlock(&sc->mtx);
 			return (ENOBUFS);
+		}
 		m = m2;
 		*mp = m;
 		error = bus_dmamap_load_mbuf_sg(ring->tx_pkt_tag, buf->tx_map,
 		    m, tx_segs, &tx_nsegs, BUS_DMA_NOWAIT);
 	}
-	if (error != 0)
+	if (error != 0) {
+		mtx_unlock(&sc->mtx);
 		return (error);
+	}
 	if (tx_nsegs <= 0 || tx_nsegs > MT7902_TXP_MAX_SEGS) {
 		bus_dmamap_unload(ring->tx_pkt_tag, buf->tx_map);
+		mtx_unlock(&sc->mtx);
 		return (EFBIG);
 	}
 	bus_dmamap_sync(ring->tx_pkt_tag, buf->tx_map, BUS_DMASYNC_PREWRITE);
 	buf->tx_map_loaded = true;
-
-	mtx_lock(&sc->mtx);
-	if (ring->head != idx) {
-		mtx_unlock(&sc->mtx);
-		bus_dmamap_sync(ring->tx_pkt_tag, buf->tx_map,
-		    BUS_DMASYNC_POSTWRITE);
-		bus_dmamap_unload(ring->tx_pkt_tag, buf->tx_map);
-		buf->tx_map_loaded = false;
-		return (EBUSY);
-	}
-	if (buf->dma_pending) {
-		bus_dmamap_sync(ring->buf_tag, buf->map, BUS_DMASYNC_POSTWRITE);
-		buf->dma_pending = false;
-	}
-	ring->tail = (idx + 1) % ring->ndesc;
-	sc->tx_dma_done_count++;
 	memset(buf->vaddr, 0, MT7902_TXD_LEN);
 	txwi = buf->vaddr;
 	val = (uint32_t)(len + MT7902_TXWI_LEN) |
@@ -2467,6 +2476,7 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 		sc->tx_pending_next = 0;
 	sc->tx_pending_count++;
 	sc->tx_submit_count++;
+	ring->queued++;
 	ring->head = (idx + 1) % ring->ndesc;
 	/* All four WME ACs share physical WFDMA data queue 0. */
 	*kick_mask |= 1U;
@@ -2499,6 +2509,56 @@ mt7902_tx_kick_queues(struct mt7902_softc *sc, uint32_t kick_mask)
 			    sc->tx_data[queue].head);
 		}
 	}
+	mtx_unlock(&sc->mtx);
+}
+
+/*
+ * Reclaim completed band-0 data descriptors and release their payload maps.
+ * MT76 performs this queue cleanup before consuming firmware TX_FREE tokens.
+ * sc->mtx serializes this with TX descriptor publication and TXP map loading.
+ */
+void
+mt7902_tx_reclaim(struct mt7902_softc *sc)
+{
+	struct mt7902_ring *ring;
+	struct mt7902_dma_buffer *buf;
+	uint32_t control;
+	int idx;
+
+	ring = &sc->tx_data[0];
+	mtx_lock(&sc->mtx);
+	if (ring->desc == NULL || ring->desc_map == NULL ||
+	    ring->queued == 0) {
+		mtx_unlock(&sc->mtx);
+		return;
+	}
+
+	bus_dmamap_sync(ring->desc_tag, ring->desc_map,
+	    BUS_DMASYNC_POSTREAD | BUS_DMASYNC_POSTWRITE);
+	while (ring->queued > 0) {
+		idx = ring->tail;
+		control = le32toh(ring->desc[idx].control);
+		if ((control & MT7902_DMA_DESC_DONE) == 0)
+			break;
+
+		buf = &ring->buf[idx];
+		if (buf->dma_pending) {
+			bus_dmamap_sync(ring->buf_tag, buf->map,
+			    BUS_DMASYNC_POSTWRITE);
+			buf->dma_pending = false;
+		}
+		if (buf->tx_map_loaded) {
+			bus_dmamap_sync(ring->tx_pkt_tag, buf->tx_map,
+			    BUS_DMASYNC_POSTWRITE);
+			bus_dmamap_unload(ring->tx_pkt_tag, buf->tx_map);
+			buf->tx_map_loaded = false;
+		}
+		ring->tail = (idx + 1) % ring->ndesc;
+		ring->queued--;
+		sc->tx_dma_done_count++;
+	}
+	bus_dmamap_sync(ring->desc_tag, ring->desc_map,
+	    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
 	mtx_unlock(&sc->mtx);
 }
 
@@ -2908,6 +2968,7 @@ mt7902_tx_task(void *arg, int pending __unused)
 	blocked = false;
 	kick_mask = 0;
 	batch_count = 0;
+	mt7902_tx_reclaim(sc);
 	for (budget = 0; budget < 64; budget++) {
 		mtx_lock(&sc->mtx);
 		if (sc->dying || sc->irq_quiescing || !sc->hw_started) {
