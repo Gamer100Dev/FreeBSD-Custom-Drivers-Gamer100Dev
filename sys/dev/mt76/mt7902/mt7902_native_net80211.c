@@ -2140,9 +2140,8 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 		ieee80211_radiotap_tx(ni->ni_vap, m);
 	}
 	len = m->m_pkthdr.len;
-	total = MT7902_TXD_LEN + len;
 	if (len < sizeof(struct ieee80211_frame_cts) ||
-	    total > ring->buf[0].len || len > MT7902_TXP_LEN_MASK)
+	    len > MT7902_TXP_LEN_MASK)
 		return (EMSGSIZE);
 	bzero(&wh, sizeof(wh));
 	m_copydata(m, 0, MIN(len, sizeof(wh)), (caddr_t)&wh);
@@ -2478,12 +2477,10 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 }
 
 /*
- * Publish all data-queue producer indices after a TX worker batch. Descriptor
- * contents and token ownership are committed by mt7902_tx_one() before the
- * corresponding queue bit is set. One MMIO write per active AC queue is
- * sufficient for the whole batch and avoids a PCIe register transaction for
- * every packet. Keep the state check and head reads under sc->mtx so teardown
- * cannot race a late queue kick.
+ * Publish the shared band-0 data-ring producer index after a TX worker batch.
+ * Descriptor contents and token ownership are committed by mt7902_tx_one()
+ * before queue 0 is kicked. Keep the state check and head read under sc->mtx
+ * so teardown cannot race a late queue update.
  */
 static void
 mt7902_tx_kick_queues(struct mt7902_softc *sc, uint32_t kick_mask)
