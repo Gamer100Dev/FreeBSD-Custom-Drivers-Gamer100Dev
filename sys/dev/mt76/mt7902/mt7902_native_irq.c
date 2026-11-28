@@ -724,10 +724,9 @@ mt7902_rx_data_poll(struct mt7902_softc *sc)
 }
 
 /*
- * Process a Connac2 TX_FREE notification. The TXP token is queue*ring_size
- * + descriptor_index, so it is unique across all four host data queues.
- * Each non-pair record releases one original mbuf/node held until firmware
- * reports an over-the-air result.
+ * Process a Connac2 TX_FREE notification. Each non-pair record carries an
+ * independent ID from the 8192-entry token table; IDs are not DMA ring slots.
+ * The original mbuf/node is held until firmware reports TX completion.
  */
 static void
 mt7902_rx_tx_free(struct mt7902_softc *sc, const uint8_t *data, size_t len)
