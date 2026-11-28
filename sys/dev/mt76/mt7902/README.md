@@ -68,8 +68,11 @@ net80211 reference; Linux `mt76` is used as the hardware protocol reference.
   the native WME callback programs per-AC EDCA contention parameters through
   CE `SET_EDCA_PARMS`. The 8192-entry firmware token table is independent of
   descriptor indices, so a DMA-completed descriptor can be reused while its
-  packet remains pending for TX_FREE. The 32-byte hardware TXP carries the
-  payload DMA pointer and 12-bit frame length separately from the 32-byte TXWI.
+  packet remains pending for TX_FREE. The 32-byte hardware TXP carries up to
+  four segments mapped directly from the mbuf chain, each with a 12-bit length
+  and a last-segment bit; only the 32-byte TXWI/TXP is stored in the permanent
+  per-descriptor DMA buffer. Chains exceeding four DMA segments are defragmented
+  once before mapping.
   TX submissions are asynchronous: the driver reclaims a slot only after its
   DMA-done bit is visible, and TX-done/TX_FREE events resume a queue that hits
   backpressure. This avoids serially waiting for every descriptor before

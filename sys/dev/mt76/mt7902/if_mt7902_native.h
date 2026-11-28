@@ -66,6 +66,7 @@
 #define MT7902_TX_DATA_QUEUES	1
 #define MT7902_TX_AC_COUNT	4
 #define MT7902_TX_PENDING_COUNT	8192
+#define MT7902_TXP_MAX_SEGS	4
 #define MT7902_RX_RING_SIZE	1536
 #define MT7902_MCU_TX_RING_SIZE	256
 #define MT7902_FWDL_TX_RING_SIZE	128
@@ -206,8 +207,10 @@ struct mt7902_dma_buffer {
 	void *vaddr;
 	bus_addr_t paddr;
 	bus_dmamap_t map;
+	bus_dmamap_t tx_map;
 	size_t len;
 	bool dma_pending;
+	bool tx_map_loaded;
 };
 
 struct mt7902_ring {
@@ -217,6 +220,7 @@ struct mt7902_ring {
 	bus_dmamap_t desc_map;
 	bus_dma_tag_t desc_tag;
 	bus_dma_tag_t buf_tag;
+	bus_dma_tag_t tx_pkt_tag;
 	int ndesc;
 	int head;
 	int tail;
@@ -227,8 +231,8 @@ struct mt7902_ring {
 };
 
 /*
- * Packets are copied into permanent WFDMA buffers before doorbell. Keep the
- * original mbuf/node until firmware emits the Connac2 TX_FREE notification.
+ * Keep the original mbuf/node until firmware emits Connac2 TX_FREE. The
+ * payload DMA map belongs to its WFDMA ring slot and is released at DMA-done.
  */
 struct mt7902_tx_pending {
 	struct mbuf *m;

@@ -128,11 +128,30 @@ mt7902_ring_alloc(struct mt7902_softc *sc, struct mt7902_ring *ring,
 	    BUS_DMA_ALLOCNOW, NULL, NULL, &ring->buf_tag);
 	if (error != 0)
 		goto fail;
+
+	/*
+	 * Connac2 TXP supports four scatter/gather payload segments. Keep each
+	 * packet map separate from the coherent per-descriptor TXWI/TXP memory.
+	 */
+	if (!is_rx && qid == 0) {
+		error = bus_dma_tag_create(sc->dmat, 1, 0,
+		    BUS_SPACE_MAXADDR_32BIT, BUS_SPACE_MAXADDR, NULL, NULL,
+		    MT7902_TXP_LEN_MASK, MT7902_TXP_MAX_SEGS,
+		    MT7902_TXP_LEN_MASK, 0, NULL, NULL, &ring->tx_pkt_tag);
+		if (error != 0)
+			goto fail;
+	}
 	ring->buf = malloc(sizeof(*ring->buf) * ndesc, M_DEVBUF,
 	    M_WAITOK | M_ZERO);
 	for (i = 0; i < ndesc; i++) {
 		buf = &ring->buf[i];
 		buf->len = buf_size;
+		if (ring->tx_pkt_tag != NULL) {
+			error = bus_dmamap_create(ring->tx_pkt_tag, 0,
+			    &buf->tx_map);
+			if (error != 0)
+				goto fail;
+		}
 		error = mt7902_dma_mem_alloc(ring->buf_tag, buf_size,
 		    &buf->vaddr, &buf->map, &buf->paddr);
 		if (error != 0)
@@ -180,6 +199,17 @@ mt7902_ring_free(struct mt7902_ring *ring)
 
 	if (ring->buf != NULL) {
 		for (i = 0; i < ring->ndesc; i++) {
+			if (ring->buf[i].tx_map != NULL) {
+				if (ring->buf[i].tx_map_loaded) {
+					bus_dmamap_sync(ring->tx_pkt_tag,
+					    ring->buf[i].tx_map, BUS_DMASYNC_POSTWRITE);
+					bus_dmamap_unload(ring->tx_pkt_tag,
+					    ring->buf[i].tx_map);
+					ring->buf[i].tx_map_loaded = false;
+				}
+				bus_dmamap_destroy(ring->tx_pkt_tag,
+				    ring->buf[i].tx_map);
+			}
 			if (ring->buf[i].map == NULL)
 				continue;
 			bus_dmamap_sync(ring->buf_tag, ring->buf[i].map,
@@ -190,6 +220,8 @@ mt7902_ring_free(struct mt7902_ring *ring)
 		}
 		free(ring->buf, M_DEVBUF);
 	}
+	if (ring->tx_pkt_tag != NULL)
+		bus_dma_tag_destroy(ring->tx_pkt_tag);
 	if (ring->buf_tag != NULL)
 		bus_dma_tag_destroy(ring->buf_tag);
 	if (ring->desc_map != NULL) {

@@ -2101,13 +2101,14 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	struct ieee80211_frame_min whmin;
 	struct ieee80211_key *key;
 	struct ieee80211_bpf_params tx_params;
-	struct mbuf *m;
+	struct mbuf *m, *m2;
+	bus_dma_segment_t tx_segs[MT7902_TXP_MAX_SEGS];
 	uint8_t tx_dump[64];
 	uint32_t *txwi, fc, val, control, rate;
-	size_t len, total, hdrlen, qos_offset;
+	size_t len, hdrlen, qos_offset;
 	uint16_t tx_basic_rate, qos_control, seq_control, msdu_id;
 	uint8_t current_band, current_channel, tid, frag_idx;
-	int idx, queue, i, debug, crypto_hdrlen, error;
+	int idx, queue, i, debug, crypto_hdrlen, error, tx_nsegs;
 	bool fixed_rate, station_linked, more_frag, has_tx_params, noack;
 	bool scanning;
 	static const uint8_t raw_rates[] = {
@@ -2261,14 +2262,57 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 		}
 	}
 	len = m->m_pkthdr.len;
-	total = MT7902_TXD_LEN + len;
 	if (len < sizeof(struct ieee80211_frame_cts) ||
-	    total > buf->len || len > MT7902_TXP_LEN_MASK)
+	    MT7902_TXD_LEN > buf->len || len > MT7902_TXP_LEN_MASK)
 		return (EMSGSIZE);
+
+	/*
+	 * The descriptor-done bit is the DMA lifetime boundary for this slot.
+	 * Release the previous payload mapping only after WFDMA has finished
+	 * reading it; firmware TX_FREE may arrive later and owns only the mbuf
+	 * completion/token lifetime.
+	 */
+	if (buf->tx_map_loaded) {
+		bus_dmamap_sync(ring->tx_pkt_tag, buf->tx_map,
+		    BUS_DMASYNC_POSTWRITE);
+		bus_dmamap_unload(ring->tx_pkt_tag, buf->tx_map);
+		buf->tx_map_loaded = false;
+	}
+
+	/*
+	 * Map the post-crypto mbuf chain directly into the Connac2 TXP. Linux
+	 * mt76 maps skb fragments instead of copying the whole frame into a
+	 * per-descriptor bounce buffer. If the mbuf has too many fragments,
+	 * defragment it once and retry with the four-segment limit.
+	 */
+	tx_nsegs = 0;
+	error = bus_dmamap_load_mbuf_sg(ring->tx_pkt_tag, buf->tx_map, m,
+	    tx_segs, &tx_nsegs, BUS_DMA_NOWAIT);
+	if (error == EFBIG) {
+		m2 = m_defrag(m, M_NOWAIT);
+		if (m2 == NULL)
+			return (ENOBUFS);
+		m = m2;
+		*mp = m;
+		error = bus_dmamap_load_mbuf_sg(ring->tx_pkt_tag, buf->tx_map,
+		    m, tx_segs, &tx_nsegs, BUS_DMA_NOWAIT);
+	}
+	if (error != 0)
+		return (error);
+	if (tx_nsegs <= 0 || tx_nsegs > MT7902_TXP_MAX_SEGS) {
+		bus_dmamap_unload(ring->tx_pkt_tag, buf->tx_map);
+		return (EFBIG);
+	}
+	bus_dmamap_sync(ring->tx_pkt_tag, buf->tx_map, BUS_DMASYNC_PREWRITE);
+	buf->tx_map_loaded = true;
 
 	mtx_lock(&sc->mtx);
 	if (ring->head != idx) {
 		mtx_unlock(&sc->mtx);
+		bus_dmamap_sync(ring->tx_pkt_tag, buf->tx_map,
+		    BUS_DMASYNC_POSTWRITE);
+		bus_dmamap_unload(ring->tx_pkt_tag, buf->tx_map);
+		buf->tx_map_loaded = false;
 		return (EBUSY);
 	}
 	if (buf->dma_pending) {
@@ -2278,7 +2322,6 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	ring->tail = (idx + 1) % ring->ndesc;
 	sc->tx_dma_done_count++;
 	memset(buf->vaddr, 0, MT7902_TXD_LEN);
-	m_copydata(m, 0, len, (caddr_t)buf->vaddr + MT7902_TXD_LEN);
 	txwi = buf->vaddr;
 	val = (uint32_t)(len + MT7902_TXWI_LEN) |
 	    (0U << MT7902_TXD_PKT_FMT_SHIFT) |
@@ -2381,19 +2424,31 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	}
 	txp = (struct mt7902_txp *)((uint8_t *)buf->vaddr + MT7902_TXWI_LEN);
 	txp->msdu_id[0] = htole16(msdu_id | (1U << 15));
-	txp->ptr[0].buf0 = htole32((uint32_t)(buf->paddr + MT7902_TXD_LEN));
-	txp->ptr[0].len0 = htole16((uint16_t)(len &
-	    MT7902_TXP_LEN_MASK) | MT7902_TXP_LAST);
+	for (i = 0; i < tx_nsegs; i++) {
+		uint16_t seglen;
+
+		seglen = (uint16_t)tx_segs[i].ds_len;
+		if (i == tx_nsegs - 1)
+			seglen |= MT7902_TXP_LAST;
+		if ((i & 1) == 0) {
+			txp->ptr[i / 2].buf0 =
+			    htole32((uint32_t)tx_segs[i].ds_addr);
+			txp->ptr[i / 2].len0 = htole16(seglen);
+		} else {
+			txp->ptr[i / 2].buf1 =
+			    htole32((uint32_t)tx_segs[i].ds_addr);
+			txp->ptr[i / 2].len1 = htole16(seglen);
+		}
+	}
 	bus_dmamap_sync(ring->buf_tag, buf->map, BUS_DMASYNC_PREWRITE);
 	buf->dma_pending = true;
 	desc->buf0 = htole32((uint32_t)buf->paddr);
 	desc->buf1 = 0;
 	desc->info = 0;
 	/*
-	 * Connac2 WFDMA fetches only TXWI+TXP from this descriptor.  The
-	 * TXP's buf0/len0 then point at the frame payload in the same DMA
-	 * allocation; setting the WFDMA length to total would make it consume
-	 * the payload twice.
+	 * Connac2 WFDMA fetches only TXWI+TXP from this descriptor. The TXP
+	 * pointers reference the separately mapped mbuf payload segments;
+	 * setting the WFDMA length to the frame size would fetch payload twice.
 	 */
 	desc->control = htole32(((uint32_t)MT7902_TXD_LEN <<
 	    MT7902_DMA_LEN_SHIFT) | MT7902_DMA_DESC_LAST);
