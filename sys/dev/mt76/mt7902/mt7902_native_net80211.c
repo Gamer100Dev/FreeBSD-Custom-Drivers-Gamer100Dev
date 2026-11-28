@@ -2180,6 +2180,12 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 			frag_idx = 3; /* MT_TX_FRAG_LAST */
 	}
 	mtx_lock(&sc->mtx);
+	/* Preserve one empty descriptor, as the mt76 DMA queue does. */
+	if (ring->queued >= ring->ndesc - 1) {
+		sc->tx_dma_busy++;
+		mtx_unlock(&sc->mtx);
+		return (EBUSY);
+	}
 	idx = ring->head;
 	desc = &ring->desc[idx];
 	buf = &ring->buf[idx];
