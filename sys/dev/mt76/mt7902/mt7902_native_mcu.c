@@ -954,9 +954,22 @@ mt7902_mcu_set_channel_domain(struct mt7902_softc *sc)
 	int i, error;
 
 	bzero(&hdr, sizeof(hdr));
-	/* Use the firmware's world regulatory domain until a country is set. */
-	hdr.alpha2[0] = '0';
-	hdr.alpha2[1] = '0';
+	/*
+	 * Keep firmware's channel policy aligned with net80211.  Sending the
+	 * world domain unconditionally can make firmware reject channels that
+	 * the host has enabled for the selected country (notably 2.4 GHz
+	 * channels 12/13 and regional 5 GHz channels).
+	 */
+	if (sc->ic.ic_regdomain.isocc[0] >= 'A' &&
+	    sc->ic.ic_regdomain.isocc[0] <= 'Z' &&
+	    sc->ic.ic_regdomain.isocc[1] >= 'A' &&
+	    sc->ic.ic_regdomain.isocc[1] <= 'Z') {
+		hdr.alpha2[0] = sc->ic.ic_regdomain.isocc[0];
+		hdr.alpha2[1] = sc->ic.ic_regdomain.isocc[1];
+	} else {
+		hdr.alpha2[0] = '0';
+		hdr.alpha2[1] = '0';
+	}
 	hdr.bw_2g = 0; /* 20/40 MHz */
 	hdr.bw_5g = 3; /* 20/40/80/160 MHz */
 	hdr.bw_6g = 3;
