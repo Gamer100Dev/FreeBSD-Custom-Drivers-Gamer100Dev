@@ -56,6 +56,11 @@
 #define MCU_PATCH_SEC_ENC_AES	0x01000000U
 #define MCU_PATCH_SEC_ENC_SCRAMBLE	0x02000000U
 #define MCU_FW_CMD_MAX	4096
+#define MCU_UNI_CMD_OPT_ACK	(1U << 0)
+#define MCU_UNI_CMD_OPT_UNI	(1U << 1)
+#define MCU_UNI_CMD_OPT_SET	(1U << 2)
+#define MCU_UNI_EVENT_RESULT	0x01
+#define MCU_CMD_TIMEOUT_SEC	20
 
 /* MT_TOP_MISC2_FW_STATE: power-on and N9-running bits. */
 #define MCU_FW_STATE_PWR_ON	(1U << 0)
@@ -238,6 +243,8 @@ mt7902_mcu_send_core(struct mt7902_softc *sc, uint32_t command,
 	if (wait_response) {
 		sc->mcu_wait_seq = seq;
 		sc->mcu_wait_cmd = cmd;
+		sc->mcu_wait_uni = uni;
+		sc->mcu_response_eid = 0;
 		sc->mcu_waiting = 1;
 		sc->mcu_error = EINPROGRESS;
 		sc->mcu_response_len = 0;
@@ -258,7 +265,11 @@ mt7902_mcu_send_core(struct mt7902_softc *sc, uint32_t command,
 		uh->pkt_type = MCU_TXD_PKT_TYPE;
 		uh->seq = seq;
 		uh->s2d_index = s2d;
-		uh->option = wait_response ? 0x07 : 0x02;
+		/* mt76_connac2_mcu_fill_message() always requests UNI_CMD_RESULT.
+		 * wait_response controls only whether the host waits for that ACK.
+		 */
+		uh->option = MCU_UNI_CMD_OPT_ACK | MCU_UNI_CMD_OPT_UNI |
+		    MCU_UNI_CMD_OPT_SET;
 	} else {
 		bzero(&header, sizeof(header));
 		header.txd[0] = txd[0];
@@ -297,7 +308,7 @@ mt7902_mcu_send_core(struct mt7902_softc *sc, uint32_t command,
 		return (0);
 
 	mtx_lock(&sc->mtx);
-	deadline = ticks + 10 * hz;
+	deadline = ticks + MCU_CMD_TIMEOUT_SEC * hz;
 	while (sc->mcu_waiting) {
 		remaining = deadline - ticks;
 		if (remaining <= 0)
@@ -336,10 +347,27 @@ mt7902_mcu_send_core(struct mt7902_softc *sc, uint32_t command,
 			memcpy(response, sc->mcu_response, copy_len);
 		*response_len = sc->mcu_response_len;
 	}
-	if (error == 0 && uni && sc->mcu_response_len >= 8 &&
-	    (sc->mcu_response[0] != cmd ||
-	    le32dec(sc->mcu_response + 4) != 0))
-		error = EIO;
+	if (error == 0 && uni) {
+		uint32_t fw_status;
+
+		fw_status = 0;
+		if (sc->mcu_response_eid != MCU_UNI_EVENT_RESULT ||
+		    sc->mcu_response_len < 8) {
+			device_printf(sc->dev,
+			    "MCU UNI cmd 0x%02x seq %u malformed result: eid=%02x len=%ju\n",
+			    cmd, seq, sc->mcu_response_eid,
+			    (uintmax_t)sc->mcu_response_len);
+			error = EPROTO;
+		} else {
+			fw_status = le32dec(sc->mcu_response + 4);
+			if (sc->mcu_response[0] != cmd || fw_status != 0) {
+				device_printf(sc->dev,
+				    "MCU UNI cmd 0x%02x seq %u rejected: result_cid=%02x firmware_status=0x%08x\n",
+				    cmd, seq, sc->mcu_response[0], fw_status);
+				error = EIO;
+			}
+		}
+	}
 	mtx_unlock(&sc->mtx);
 	sx_xunlock(&sc->mcu_sx);
 	return (error);
