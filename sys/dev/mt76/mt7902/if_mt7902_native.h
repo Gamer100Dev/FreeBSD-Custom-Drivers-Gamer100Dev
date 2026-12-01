@@ -426,6 +426,8 @@ struct mt7902_softc {
 	uint8_t		mcu_seq;
 	uint8_t		mcu_wait_seq;
 	uint8_t		mcu_wait_cmd;
+	bool			mcu_wait_uni;
+	uint8_t		mcu_response_eid;
 	uint8_t		mcu_response[MT7902_RX_BUF_SIZE];
 	size_t		mcu_response_len;
 	int			mcu_error;
