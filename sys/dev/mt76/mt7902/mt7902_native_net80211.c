@@ -1296,8 +1296,12 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	error = mt7902_mcu_send_response(sc,
 	    MT7902_MCU_UNI_CMD(0x02) /* UNI_BSS_INFO_UPDATE */,
 	    &bss, sizeof(bss), NULL, &(size_t){0});
-	if (error != 0)
+	if (error != 0) {
+		device_printf(sc->dev,
+		    "association BSS_INFO_UPDATE failed: error=%d channel=%u band=%s\n",
+		    error, peer_channel, band2 ? "2.4GHz" : "5GHz");
 		return (error);
+	}
 
 	/*
 	 * mt7921_mcu_set_bss_pm() first aborts any stale BSS connection on
@@ -1310,8 +1314,12 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		error = mt7902_mcu_send_cmd(sc,
 		    MT7902_MCU_CE_CMD(0x17) /* SET_BSS_ABORT */,
 		    abort_req, sizeof(abort_req), false);
-		if (error != 0)
+		if (error != 0) {
+			device_printf(sc->dev,
+			    "association SET_BSS_ABORT submission failed: error=%d\n",
+			    error);
 			return (error);
+		}
 	}
 	if (!linked) {
 		mvp->linked = false;
@@ -1356,8 +1364,12 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		conn.beacon_interval = htole16(beacon_interval);
 		error = mt7902_mcu_send_cmd(sc, MT7902_MCU_CE_CMD(0x16),
 		    &conn, sizeof(conn), false);
-		if (error != 0)
+		if (error != 0) {
+			device_printf(sc->dev,
+			    "association SET_BSS_CONNECTED submission failed: error=%d aid=%u channel=%u\n",
+			    error, aid, peer_channel);
 			return (error);
+		}
 	}
 
 	bzero(&hdr, sizeof(hdr));
@@ -1615,6 +1627,10 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		    MT7902_MCU_UNI_CMD(MT7902_MCU_UNI_STA_REC_UPDATE),
 		    request, offset, NULL, &(size_t){0});
 	}
+	if (error != 0)
+		device_printf(sc->dev,
+		    "association STA_REC_UPDATE failed: error=%d aid=%u channel=%u ht=%u vht=%u qos=%u\n",
+		    error, aid, peer_channel, peer_ht, peer_vht, qos);
 	if (error == 0) {
 		mvp->linked = true;
 		IEEE80211_ADDR_COPY(mvp->peer_bssid, peer);
