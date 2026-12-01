@@ -1103,29 +1103,46 @@ mt7902_rx_event_poll(struct mt7902_softc *sc)
 			seq = data[MT7902_RXD_SEQ_OFFSET];
 			mtx_lock(&sc->mtx);
 			if (sc->mcu_waiting && seq == sc->mcu_wait_seq) {
-				device_printf(sc->dev,
-				    "MCU RX response cmd=%02x seq=%u eid=%02x len=%u status=%02x\n",
-				    sc->mcu_wait_cmd, seq, eid,
-				    le16toh(mcu_len), data[MT7902_RXD_SIZE - 4]);
 				/*
-				 * PATCH_SEM_CONTROL and PATCH_FINISH_REQ return
-				 * their status in the final word of the RXD header,
-				 * as mt7921_mcu_parse_response() specifies.
+				 * Connac2 UNI SET commands are acknowledged with
+				 * UNI_EVENT_RESULT (EID 0x01), whose first payload
+				 * byte is the command CID. Linux mt76 ignores
+				 * responses with a mismatched CID and keeps waiting.
 				 */
-				if (sc->mcu_wait_cmd == MT7902_MCU_CMD_PATCH_SEM ||
-				    sc->mcu_wait_cmd == MT7902_MCU_CMD_PATCH_FINISH)
-					sc->mcu_error = data[MT7902_RXD_SIZE - 4];
-				else
-					sc->mcu_error = 0;
-				sc->mcu_response_len = MIN(event_len,
-				    MIN((size_t)le16toh(mcu_len),
-				    sizeof(sc->mcu_response)));
-				if (sc->mcu_response_len != 0)
-					memcpy(sc->mcu_response,
-					    data + MT7902_RXD_SIZE,
-				    sc->mcu_response_len);
-				sc->mcu_waiting = 0;
-				cv_broadcast(&sc->mcu_cv);
+				if (sc->mcu_wait_uni &&
+				    (eid != 0x01 || event_len < 8 ||
+				    data[MT7902_RXD_SIZE] != sc->mcu_wait_cmd)) {
+					device_printf(sc->dev,
+					    "ignoring unrelated MCU event for pending UNI cmd=%02x seq=%u: eid=%02x len=%ju cid=%02x\n",
+					    sc->mcu_wait_cmd, seq, eid,
+					    (uintmax_t)event_len,
+					    event_len != 0 ?
+					    data[MT7902_RXD_SIZE] : 0xff);
+				} else {
+					sc->mcu_response_eid = eid;
+					if (sc->mcu_wait_cmd == MT7902_MCU_CMD_PATCH_SEM ||
+					    sc->mcu_wait_cmd == MT7902_MCU_CMD_PATCH_FINISH)
+						sc->mcu_error = data[MT7902_RXD_SIZE - 4];
+					else
+						sc->mcu_error = 0;
+					sc->mcu_response_len = MIN(event_len,
+					    MIN((size_t)le16toh(mcu_len),
+					    sizeof(sc->mcu_response)));
+					if (sc->mcu_response_len != 0)
+						memcpy(sc->mcu_response,
+						    data + MT7902_RXD_SIZE,
+						    sc->mcu_response_len);
+					device_printf(sc->dev,
+					    "MCU RX response cmd=%02x seq=%u eid=%02x len=%ju fw_status=%08x\n",
+					    sc->mcu_wait_cmd, seq, eid,
+					    (uintmax_t)sc->mcu_response_len,
+					    sc->mcu_wait_uni &&
+					    sc->mcu_response_len >= 8 ?
+					    le32dec(sc->mcu_response + 4) :
+					    (uint32_t)sc->mcu_error);
+					sc->mcu_waiting = 0;
+					cv_broadcast(&sc->mcu_cv);
+				}
 			}
 			mtx_unlock(&sc->mtx);
 			break;
