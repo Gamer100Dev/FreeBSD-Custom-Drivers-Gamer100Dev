@@ -70,6 +70,9 @@
 #define MT7902_BSS_PHY_A		(1U << 0)
 #define MT7902_BSS_PHY_B		(1U << 1)
 #define MT7902_BSS_PHY_G		(1U << 2)
+#define MT7902_BSS_PHY_GN		(1U << 3)
+#define MT7902_BSS_PHY_AN		(1U << 4)
+#define MT7902_BSS_PHY_AC		(1U << 5)
 #define MT7902_STA_REC_PHY		0x15
 #define MT7902_RA_LEGACY_CCK		0x000fU
 #define MT7902_STA_CONN_PORT_SECURE	2
@@ -1218,8 +1221,13 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	} else {
 		band2 = peer_channel <= 14;
 	}
-	peer_ht = (ni->ni_flags & IEEE80211_NODE_HT) != 0;
-	peer_vht = !band2 && (ni->ni_flags & IEEE80211_NODE_VHT) != 0;
+	/*
+	 * Disconnect notifications may not carry a live node.  Only inspect
+	 * negotiated PHY capabilities when net80211 supplied an association node.
+	 */
+	peer_ht = ni != NULL && (ni->ni_flags & IEEE80211_NODE_HT) != 0;
+	peer_vht = ni != NULL && !band2 &&
+	    (ni->ni_flags & IEEE80211_NODE_VHT) != 0;
 	/* An 802.11ac peer is also an HT peer. */
 	peer_ht = peer_ht || peer_vht;
 	aid = linked ? IEEE80211_NODE_AID(ni) : mvp->peer_aid;
@@ -1246,16 +1254,25 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	phy_type = band2 ?
 	    (MT7902_PHY_TYPE_HR_DSSS | MT7902_PHY_TYPE_ERP) :
 	    MT7902_PHY_TYPE_OFDM;
+	/*
+	 * Connac2 BSS phymode is a band-specific bitmap:
+	 * A/B/G/GN/AN/AC occupy bits 0..5.  Do not use PHY_TYPE_* here;
+	 * those values belong to nonht_basic_phy / STA_REC_PHY.  In
+	 * particular, 2.4 GHz HT is GN (bit 3), not AN (bit 4), and must
+	 * not advertise 5 GHz A/AC modes to a 2.4 GHz BSS.
+	 */
 	bss.basic.phymode = band2 ?
 	    (MT7902_BSS_PHY_B | MT7902_BSS_PHY_G) : MT7902_BSS_PHY_A;
+	if (peer_ht)
+		bss.basic.phymode |= band2 ? MT7902_BSS_PHY_GN :
+		    MT7902_BSS_PHY_AN;
+	if (peer_vht)
+		bss.basic.phymode |= MT7902_BSS_PHY_AC;
 	bss.basic.nonht_basic_phy = htole16(phy_type);
-	bss.basic.sta_idx = htole16(MT7902_PEER_WCID);
+	bss.basic.sta_idx = htole16(MT7902_BSS_WCID);
 	bss.basic.bmc_tx_wlan_idx = htole16(MT7902_BSS_WCID);
 	bss.basic.bcn_interval = htole16(beacon_interval);
 	bss.basic.dtim_period = dtim_period;
-	bss.basic.phymode = 0x07 | (peer_ht ? MT7902_PHY_TYPE_HT : 0) |
-	    (peer_vht ? MT7902_PHY_TYPE_VHT : 0);
-	bss.basic.sta_idx = htole16(MT7902_BSS_WCID);
 	error = mt7902_mcu_send_response(sc,
 	    MT7902_MCU_UNI_CMD(0x02) /* UNI_BSS_INFO_UPDATE */,
 	    &bss, sizeof(bss), NULL, &(size_t){0});
