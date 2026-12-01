@@ -97,15 +97,12 @@ if [ "$APPLY_NOW" = "YES" ]; then
 	fi
 fi
 
-# Keep existing VAP creation options intact, while appending the selected
-# country last so it takes precedence over any older country token.
-NEW_ARGS=$EXISTING_ARGS
-case " $NEW_ARGS " in
-	*" country $COUNTRY "*) ;;
-	*)
-		NEW_ARGS="${NEW_ARGS:+$NEW_ARGS }country $COUNTRY"
-		;;
-esac
+# Preserve other VAP creation options and replace any older country token.
+# create_args_wlanN is a whitespace-separated ifconfig argument list.
+NEW_ARGS=$(printf '%s\\n' "$EXISTING_ARGS" |
+	sed -E 's/(^|[[:space:]])country[[:space:]]+[[:alnum:]]+/\\1/g' |
+	awk '{$1 = $1; print}')
+NEW_ARGS="${NEW_ARGS:+$NEW_ARGS }country $COUNTRY"
 
 sysrc "${CREATE_VAR}=${NEW_ARGS}" >/dev/null
 
