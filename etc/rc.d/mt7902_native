@@ -1,0 +1,146 @@
+#!/bin/sh
+#
+# PROVIDE: mt7902_native
+# REQUIRE: FILESYSTEMS
+# BEFORE: netif
+# KEYWORD: nojail
+#
+# Load the native MT7902 PCI driver after firmware filesystems are available,
+# start the device if needed, and create wlan1 before netif configures it.
+
+. /etc/rc.subr
+
+name="mt7902_native"
+rcvar="mt7902_native_enable"
+start_cmd="mt7902_native_start"
+stop_cmd="mt7902_native_stop"
+status_cmd="mt7902_native_status"
+
+load_rc_config "$name"
+: ${mt7902_native_enable:="YES"}
+
+mt7902_native_oids()
+{
+	/sbin/sysctl -a 2>/dev/null | /usr/bin/awk -F: '
+	    $1 ~ /^dev\.mt7902_native\.[0-9]+\.hw_start$/ { print $1 }'
+}
+
+mt7902_native_start_oid()
+{
+	_oid="$1"
+	_value=$(/sbin/sysctl -n "$_oid" 2>/dev/null) || return 1
+	[ "$_value" = "1" ] && return 0
+	/sbin/sysctl "${_oid}=1"
+}
+
+mt7902_native_create_vap()
+{
+	_unit="$1"
+	case "$_unit" in
+	    ''|*[!0-9]*) return 1 ;;
+	esac
+	_parent="mt7902_native${_unit}"
+
+	_ifconfig=$(/sbin/ifconfig wlan1 2>/dev/null) || _ifconfig=""
+	if [ -n "$_ifconfig" ]; then
+		case "$_ifconfig" in
+		    *"parent interface: ${_parent}"*) return 0 ;;
+		    *)
+			/usr/bin/logger -t mt7902_native "wlan1 already belongs to another parent; leaving it unchanged"
+			return 1
+			;;
+		esac
+	fi
+
+	# This driver creates its VAP explicitly rather than through wlans_*.
+	# Pass create_args_wlan1 here so country/regdomain settings in rc.conf
+	# are applied at VAP creation time.
+	set -f
+	set -- ${create_args_wlan1:-}
+	set +f
+	/sbin/ifconfig wlan1 create wlandev "$_parent" "$@" || {
+		/usr/bin/logger -t mt7902_native "could not create wlan1 on ${_parent}"
+		return 1
+	}
+}
+
+mt7902_native_start_unit()
+{
+	_unit="$1"
+	case "$_unit" in
+	    ''|*[!0-9]*)
+		/usr/bin/logger -t mt7902_native "invalid device unit: $_unit"
+		return 1
+		;;
+	esac
+
+	_oid="dev.mt7902_native.${_unit}.hw_start"
+	_n=0
+	while [ "$_n" -lt 10 ]; do
+		if /sbin/sysctl -n "$_oid" >/dev/null 2>&1; then
+			mt7902_native_start_oid "$_oid" || return 1
+			mt7902_native_create_vap "$_unit" || return 1
+			return 0
+		fi
+		sleep 1
+		_n=$((_n + 1))
+	done
+
+	/usr/bin/logger -t mt7902_native "timed out waiting for $_oid"
+	return 1
+}
+
+mt7902_native_start()
+{
+	if ! /sbin/kldstat -q -m if_mt7902_native &&
+	    ! /sbin/kldstat -q -m mt7902_native; then
+		/sbin/kldload if_mt7902_native || return 1
+	fi
+
+	# PCI probing is synchronous with kldload. Retry briefly for sysctl
+	# registration; a machine without this adapter is not an error.
+	_n=0
+	_oids=""
+	while [ "$_n" -lt 5 ]; do
+		_oids="$(mt7902_native_oids)"
+		[ -n "$_oids" ] && break
+		sleep 1
+		_n=$((_n + 1))
+	done
+
+	if [ -z "$_oids" ]; then
+		/usr/bin/logger -t mt7902_native "module loaded; no MT7902 adapter currently attached"
+		return 0
+	fi
+
+	for _oid in $_oids; do
+		_unit="${_oid#dev.mt7902_native.}"
+		_unit="${_unit%.hw_start}"
+		mt7902_native_start_unit "$_unit" || return 1
+	done
+	return 0
+}
+
+mt7902_native_stop()
+{
+	for _oid in $(mt7902_native_oids); do
+		/sbin/sysctl "${_oid}=0" >/dev/null || return 1
+	done
+	return 0
+}
+
+mt7902_native_status()
+{
+	_found=0
+	for _oid in $(mt7902_native_oids); do
+		_value=$(/sbin/sysctl -n "$_oid" 2>/dev/null) || continue
+		echo "${_oid}: ${_value}"
+		_found=1
+	done
+	if [ "$_found" -eq 0 ]; then
+		echo "No MT7902 adapter currently attached."
+		return 1
+	fi
+}
+
+run_rc_command "$1"
