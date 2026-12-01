@@ -99,8 +99,8 @@ fi
 
 # Preserve other VAP creation options and replace any older country token.
 # create_args_wlanN is a whitespace-separated ifconfig argument list.
-NEW_ARGS=$(printf '%s\\n' "$EXISTING_ARGS" |
-	sed -E 's/(^|[[:space:]])country[[:space:]]+[[:alnum:]]+/\\1/g' |
+NEW_ARGS=$(printf '%s\n' "$EXISTING_ARGS" |
+	sed -E 's/(^|[[:space:]])country[[:space:]]+[[:alnum:]]+/\1/g' |
 	awk '{$1 = $1; print}')
 NEW_ARGS="${NEW_ARGS:+$NEW_ARGS }country $COUNTRY"
 
