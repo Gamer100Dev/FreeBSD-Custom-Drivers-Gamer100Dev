@@ -33,3 +33,26 @@ fi
 
 echo "Installed if_mt7902_native and enabled boot-time wlan1 setup."
 echo "The next boot will load the module before netif and configure wlan1."
+
+# Offer regulatory setup only in an interactive terminal. Do not silently
+# assume a country or interrupt unattended installations.
+if [ -t 0 ] && [ -t 1 ]; then
+	printf "Configure and persist the Wi-Fi country for wlan1 now? [y/N]: "
+	if IFS= read -r REGION_ANSWER; then
+		case "$REGION_ANSWER" in
+			y|Y|yes|YES|Yes)
+				if ! sh "$REPO_ROOT/tools/region_selector_wifi.sh" wlan1; then
+					echo "WARNING: Wi-Fi country was not configured. You can retry with:"
+					echo "  sh tools/region_selector_wifi.sh wlan1"
+				fi
+				;;
+			*)
+				echo "Skipped. To configure it later, run:"
+				echo "  sh tools/region_selector_wifi.sh wlan1"
+				;;
+		esac
+	fi
+else
+	echo "To persist the Wi-Fi country, run:"
+	echo "  sh tools/region_selector_wifi.sh wlan1"
+fi
