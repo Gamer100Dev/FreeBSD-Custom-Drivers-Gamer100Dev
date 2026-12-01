@@ -408,8 +408,12 @@ mt7902_vap_fw_update(struct mt7902_softc *sc, struct ieee80211vap *vap,
 	bss_req.basic.hw_bss_idx = 0;
 	bss_req.basic.band_idx = 0;
 	bss_req.basic.conn_type = htole32(conn_type);
-	/* Register the OMAC/BSS active, but disconnected until STA association. */
-	bss_req.basic.conn_state = 0;
+	/*
+	 * Match mt76_connac_mcu_uni_add_dev(): the initial active BSS record
+	 * uses conn_state=1.  The association-time BSS update later resets
+	 * this field to the normal station state before SET_BSS_CONNECTED.
+	 */
+	bss_req.basic.conn_state = 1;
 	bss_req.basic.wmm_idx = 0;
 	bss_req.basic.bmc_tx_wlan_idx = htole16(MT7902_BSS_WCID);
 	bss_req.basic.sta_idx = htole16(MT7902_BSS_WCID);
