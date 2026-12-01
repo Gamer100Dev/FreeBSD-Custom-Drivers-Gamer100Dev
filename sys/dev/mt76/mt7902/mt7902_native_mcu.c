@@ -1015,8 +1015,9 @@ mt7902_mcu_set_channel_domain(struct mt7902_softc *sc)
 	free(payload, M_DEVBUF);
 	if (error == 0)
 		device_printf(sc->dev,
-		    "firmware channel domain submitted: alpha2=00 2g=%u 5g=%u 6g=%u\n",
-		    hdr.n_2ch, hdr.n_5ch, hdr.n_6ch);
+		    "firmware channel domain submitted: alpha2=%c%c 2g=%u 5g=%u 6g=%u\n",
+		    hdr.alpha2[0], hdr.alpha2[1], hdr.n_2ch, hdr.n_5ch,
+		    hdr.n_6ch);
 	else
 		device_printf(sc->dev,
 		    "firmware channel domain submission failed: %d\n", error);
