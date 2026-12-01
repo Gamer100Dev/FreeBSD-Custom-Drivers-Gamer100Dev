@@ -788,7 +788,7 @@ mt7902_scan_start(struct ieee80211com *ic)
 	struct mt7902_softc *sc = ic->ic_softc;
 	bool active, linked;
 	int i, passive, active_channels, debug, filter_error, abort_error;
-	int sniffer_error;
+	int sniffer_error, domain_error;
 	uint32_t scan_flags, filter_flags;
 
 	active = ic->ic_scan != NULL &&
@@ -887,6 +887,18 @@ mt7902_scan_start(struct ieee80211com *ic)
 		filter_flags |= MT7902_RX_FILTER_CONTROL |
 		    MT7902_RX_FILTER_FCSFAIL;
 	mtx_unlock(&sc->mtx);
+	if (sc->hw_started) {
+		/*
+		 * Country/regdomain can be changed through ifconfig after the
+		 * radio was initialized.  Refresh firmware's channel table at
+		 * each scan boundary so it follows the current net80211 list.
+		 */
+		domain_error = mt7902_mcu_set_channel_domain(sc);
+		if (domain_error != 0)
+			device_printf(sc->dev,
+			    "scan-start channel-domain refresh failed: %d\n",
+			    domain_error);
+	}
 	if (sc->hw_started && !linked) {
 		/* Clear stale firmware BSS state before an unassociated scan. */
 		abort_error = mt7902_mcu_abort_bss(sc);
