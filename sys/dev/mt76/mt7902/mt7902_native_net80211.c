@@ -213,6 +213,13 @@ struct mt7902_wtbl_hdr_trans {
 	uint8_t reserved;
 } __packed;
 
+struct mt7902_wtbl_smps {
+	uint16_t tag;
+	uint16_t len;
+	uint8_t smps;
+	uint8_t reserved[3];
+} __packed;
+
 struct mt7902_sta_rec_phy {
 	uint16_t tag;
 	uint16_t len;
@@ -1178,6 +1185,7 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	struct mt7902_wtbl_ht wtbl_ht;
 	struct mt7902_wtbl_vht wtbl_vht;
 	struct mt7902_wtbl_hdr_trans wtbl_hdr_trans;
+	struct mt7902_wtbl_smps wtbl_smps;
 	static const uint8_t legacy_rates[] = {
 		2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108
 	};
@@ -1502,10 +1510,12 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	bzero(&wtbl_ht, sizeof(wtbl_ht));
 	bzero(&wtbl_vht, sizeof(wtbl_vht));
 	bzero(&wtbl_hdr_trans, sizeof(wtbl_hdr_trans));
+	bzero(&wtbl_smps, sizeof(wtbl_smps));
 	wtbl_tlv.tag = htole16(13); /* STA_REC_WTBL */
 	wtbl_req.wlan_idx_lo = MT7902_PEER_WCID;
 	wtbl_req.operation = 1; /* WTBL_RESET_AND_SET */
-	wtbl_req.tlv_num = htole16(3 + (peer_ht ? 1 : 0) +
+	/* Linux mt76 always appends WTBL_SMPS, even for non-HT peers. */
+	wtbl_req.tlv_num = htole16(4 + (peer_ht ? 1 : 0) +
 	    (peer_vht ? 1 : 0));
 	wtbl_generic.tag = htole16(0); /* WTBL_GENERIC */
 	wtbl_generic.len = htole16(sizeof(wtbl_generic));
@@ -1543,17 +1553,21 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	wtbl_hdr_trans.to_ds = 1;
 	wtbl_hdr_trans.from_ds = 0;
 	wtbl_hdr_trans.no_rx_trans = 1;
+	wtbl_smps.tag = htole16(13); /* WTBL_SMPS */
+	wtbl_smps.len = htole16(sizeof(wtbl_smps));
+	wtbl_smps.smps = (ni->ni_htcap & IEEE80211_HTCAP_SMPS) ==
+	    IEEE80211_HTCAP_SMPS_DYNAMIC;
 	wtbl_tlv.len = htole16(sizeof(wtbl_tlv) + sizeof(wtbl_req) +
-	    sizeof(wtbl_generic) + sizeof(wtbl_rx) +
+	    sizeof(wtbl_generic) + sizeof(wtbl_rx) + sizeof(wtbl_hdr_trans) +
 	    (peer_ht ? sizeof(wtbl_ht) : 0) +
-	    (peer_vht ? sizeof(wtbl_vht) : 0) + sizeof(wtbl_hdr_trans));
+	    (peer_vht ? sizeof(wtbl_vht) : 0) + sizeof(wtbl_smps));
 
 	{
 		uint8_t request[sizeof(hdr) + sizeof(basic) + sizeof(phy) +
 		    sizeof(ra) + sizeof(state) + sizeof(ht) + sizeof(vht) +
 		    sizeof(wtbl_tlv) + sizeof(wtbl_req) + sizeof(wtbl_generic) +
 		    sizeof(wtbl_rx) + sizeof(wtbl_ht) + sizeof(wtbl_vht) +
-		    sizeof(wtbl_hdr_trans)];
+		    sizeof(wtbl_hdr_trans) + sizeof(wtbl_smps)];
 		size_t offset;
 
 		hdr.tlv_num = htole16(5 + (peer_ht ? 1 : 0) +
@@ -1585,6 +1599,8 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		offset += sizeof(wtbl_generic);
 		memcpy(request + offset, &wtbl_rx, sizeof(wtbl_rx));
 		offset += sizeof(wtbl_rx);
+		memcpy(request + offset, &wtbl_hdr_trans, sizeof(wtbl_hdr_trans));
+		offset += sizeof(wtbl_hdr_trans);
 		if (peer_ht) {
 			memcpy(request + offset, &wtbl_ht, sizeof(wtbl_ht));
 			offset += sizeof(wtbl_ht);
@@ -1593,8 +1609,8 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 			memcpy(request + offset, &wtbl_vht, sizeof(wtbl_vht));
 			offset += sizeof(wtbl_vht);
 		}
-		memcpy(request + offset, &wtbl_hdr_trans, sizeof(wtbl_hdr_trans));
-		offset += sizeof(wtbl_hdr_trans);
+		memcpy(request + offset, &wtbl_smps, sizeof(wtbl_smps));
+		offset += sizeof(wtbl_smps);
 		error = mt7902_mcu_send_response(sc,
 		    MT7902_MCU_UNI_CMD(MT7902_MCU_UNI_STA_REC_UPDATE),
 		    request, offset, NULL, &(size_t){0});
