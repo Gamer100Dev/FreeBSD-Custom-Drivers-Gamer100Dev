@@ -276,24 +276,33 @@ mt7902_dma_init(struct mt7902_softc *sc)
 	    MT7902_PREFETCH(0x0080, 0x4)); /* RX ring 2 */
 	mt7902_write(sc, MT7902_REG_WFDMA_RX_BASE + 0x18c,
 	    MT7902_PREFETCH(0x00c0, 0x4)); /* RX ring 3 */
-	mt7902_write(sc, MT7902_REG_WFDMA_TX_RING0_EXT,
-	    MT7902_PREFETCH(0x0100, 0x4)); /* TX ring 0 */
-	mt7902_write(sc, MT7902_REG_WFDMA_TX_RING0_EXT + 0x4,
-	    MT7902_PREFETCH(0x0140, 0x4)); /* TX ring 1 */
+	/*
+	 * Keep the MT7902 queue prefetch layout identical to mt7921_dma_init()
+	 * plus the MT7902-specific mt792x_dma_prefetch() table:
+	 * - data queue 0 is initialized with depth 4 and base 0 (0x4);
+	 * - queues 2-6 use the 0x1c0..0x2c0 prefetch windows;
+	 * - queue 15 is the MT7902 MCU-WM queue and has no separate window;
+	 * - queue 16 is FWDL and uses the 0x340 window.
+	 *
+	 * The previous generic 0x100-based layout shifted every window and
+	 * incorrectly assigned a prefetch window to queue 15.  On this chip
+	 * that can leave the host data queue unable to fetch TX descriptors.
+	 */
+	mt7902_write(sc, MT7902_REG_WFDMA_TX_RING0_EXT, 0x4);
 	mt7902_write(sc, MT7902_REG_WFDMA_TX_RING0_EXT + 0x8,
-	    MT7902_PREFETCH(0x0180, 0x4)); /* TX ring 2 */
+	    MT7902_PREFETCH(0x01c0, 0x4)); /* TX ring 2 */
 	mt7902_write(sc, MT7902_REG_WFDMA_TX_RING0_EXT + 0xc,
-	    MT7902_PREFETCH(0x01c0, 0x4)); /* TX ring 3 */
+	    MT7902_PREFETCH(0x0200, 0x4)); /* TX ring 3 */
 	mt7902_write(sc, MT7902_REG_WFDMA_TX_RING0_EXT + 0x10,
-	    MT7902_PREFETCH(0x0200, 0x4)); /* TX ring 4 */
+	    MT7902_PREFETCH(0x0240, 0x4)); /* TX ring 4 */
 	mt7902_write(sc, MT7902_REG_WFDMA_TX_RING0_EXT + 0x14,
-	    MT7902_PREFETCH(0x0240, 0x4)); /* TX ring 5 */
+	    MT7902_PREFETCH(0x0280, 0x4)); /* TX ring 5 */
 	mt7902_write(sc, MT7902_REG_WFDMA_TX_RING0_EXT + 0x18,
-	    MT7902_PREFETCH(0x0280, 0x4)); /* TX ring 6 */
-	mt7902_write(sc, MT7902_REG_WFDMA_TX_RING0_EXT + 0x3c,
-	    MT7902_PREFETCH(0x02c0, 0x4)); /* TX ring 15 */
+	    MT7902_PREFETCH(0x02c0, 0x4)); /* TX ring 6 */
 	mt7902_write(sc, MT7902_REG_WFDMA_TX_RING0_EXT + 0x40,
-	    MT7902_PREFETCH(0x0300, 0x4)); /* TX ring 16 */
+	    MT7902_PREFETCH(0x0340, 0x4)); /* TX ring 16 (FWDL) */
+	mt7902_write(sc, MT7902_REG_WFDMA_TX_RING0_EXT + 0x44,
+	    MT7902_PREFETCH(0x0380, 0x4)); /* TX ring 17 */
 	mt7902_write(sc, MT7902_REG_WFDMA_RST_DTX_PTR, 0xffffffff);
 	mt7902_write(sc, MT7902_REG_WFDMA_INT_DELAY, 0);
 	cfg = MT7902_WFDMA_DMA_SIZE | MT7902_WFDMA_TX_WB |
