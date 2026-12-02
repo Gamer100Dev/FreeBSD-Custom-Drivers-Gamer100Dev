@@ -1049,16 +1049,16 @@ mt7902_mcu_set_channel_domain(struct mt7902_softc *sc)
 		uint16_t hw_value;
 		uint16_t pad;
 		uint32_t flags;
-	} __packed entry;
+	} __packed entry, *table;
 	struct ieee80211_channel *chan;
-	uint8_t *payload, *p;
-	size_t payload_len;
+	uint8_t *payload;
+	size_t payload_len, nentries;
 	uint32_t flags;
-	int i, error;
+	int i, j, error;
 
 	bzero(&hdr, sizeof(hdr));
 	/*
-	 * Keep firmware's channel policy aligned with net80211.  Sending the
+	 * Keep firmware's channel policy aligned with net80211. Sending the
 	 * world domain unconditionally can make firmware reject channels that
 	 * the host has enabled for the selected country (notably 2.4 GHz
 	 * channels 12/13 and regional 5 GHz channels).
@@ -1082,39 +1082,56 @@ mt7902_mcu_set_channel_domain(struct mt7902_softc *sc)
 	payload = malloc(payload_len, M_DEVBUF, M_WAITOK | M_ZERO);
 	if (payload == NULL)
 		return (ENOMEM);
-	p = payload + sizeof(hdr);
+	table = (struct mt7902_chan_domain_entry *)(payload + sizeof(hdr));
+	nentries = 0;
 
+	/*
+	 * FreeBSD net80211 stores multiple entries for one channel number:
+	 * legacy, HT20/HT40 and VHT variants. Connac2 SET_CHAN_DOMAIN expects
+	 * one regulatory record per channel, as cfg80211's sband channel
+	 * arrays provide. Collapse duplicates and OR restrictions so a
+	 * passive/DFS restriction on any variant is never lost.
+	 */
 	for (i = 0; i < sc->ic.ic_nchans; i++) {
 		chan = &sc->ic.ic_channels[i];
-		/*
-		 * ic_channels is populated from FreeBSD's supported-channel
-		 * helpers; unlike cfg80211, native net80211 has no DISABLED
-		 * flag for entries in this array.
-		 */
-		bzero(&entry, sizeof(entry));
-		entry.hw_value = htole16(chan->ic_ieee);
+		if (!IEEE80211_IS_CHAN_2GHZ(chan) &&
+		    !IEEE80211_IS_CHAN_5GHZ(chan))
+			continue;
+
 		/*
 		 * Connac channel flags use cfg80211 values, not FreeBSD's
-		 * IEEE80211_CHAN_* bit positions.  Translate only the regulatory
-		 * restrictions needed by firmware.
+		 * IEEE80211_CHAN_* bit positions. Translate only the
+		 * regulatory restrictions needed by firmware.
 		 */
 		flags = 0;
 		if (chan->ic_flags & IEEE80211_CHAN_PASSIVE)
 			flags |= (1U << 1); /* IEEE80211_CHAN_NO_IR */
 		if (chan->ic_flags & IEEE80211_CHAN_DFS)
 			flags |= (1U << 3); /* IEEE80211_CHAN_RADAR */
+
+		for (j = 0; j < nentries; j++) {
+			if (le16toh(table[j].hw_value) == chan->ic_ieee)
+				break;
+		}
+		if (j < nentries) {
+			/* Preserve the strictest regulatory policy across variants. */
+			table[j].flags = htole32(le32toh(table[j].flags) | flags);
+			continue;
+		}
+
+		bzero(&entry, sizeof(entry));
+		entry.hw_value = htole16(chan->ic_ieee);
 		entry.flags = htole32(flags);
-		memcpy(p, &entry, sizeof(entry));
-		p += sizeof(entry);
+		table[nentries++] = entry;
 		if (IEEE80211_IS_CHAN_2GHZ(chan))
 			hdr.n_2ch++;
-		else if (IEEE80211_IS_CHAN_5GHZ(chan))
+		else
 			hdr.n_5ch++;
 	}
 
 	memcpy(payload, &hdr, sizeof(hdr));
 	error = mt7902_mcu_send_cmd(sc, MT7902_MCU_CE_CMD(0x0f),
-	    payload, (size_t)(p - payload), false);
+	    payload, sizeof(hdr) + nentries * sizeof(entry), false);
 	free(payload, M_DEVBUF);
 	if (error == 0)
 		device_printf(sc->dev,
