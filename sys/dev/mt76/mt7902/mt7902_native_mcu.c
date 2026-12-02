@@ -1190,6 +1190,7 @@ mt7902_mac_set_rxfilter(struct mt7902_softc *sc, uint32_t flags)
 	const uint32_t drop_rts = 1U << 15;
 	const uint32_t drop_duplicate = 1U << 16;
 	const uint32_t drop_other_bss = 1U << 17;
+	const uint32_t drop_other_uc = 1U << 18;
 	const uint32_t drop_other_tim = 1U << 19;
 	const uint32_t drop_unwanted_ctl = 1U << 21;
 	const uint32_t base_drop_mask = drop_other_bss | drop_other_beacon |
@@ -1205,13 +1206,22 @@ mt7902_mac_set_rxfilter(struct mt7902_softc *sc, uint32_t flags)
 	    (1U << 7) | /* DROP_CFEND */
 	    (1U << 8);  /* DROP_CFACK */
 	uint32_t rfcr, rfcr1;
+	bool monitor_active;
 
+	mtx_lock(&sc->mtx);
+	monitor_active = sc->monitor_active;
+	mtx_unlock(&sc->mtx);
 	rfcr = mt7902_read(sc, MT7902_REG_WF_RFCR(0));
 	rfcr &= ~base_drop_mask;
 	if ((flags & MT7902_RX_FILTER_OTHER_BSS) == 0)
 		rfcr |= other_bss_drop_mask;
 	else
 		rfcr &= ~other_bss_drop_mask;
+
+	if (monitor_active)
+		rfcr &= ~drop_other_uc;
+	else
+		rfcr |= drop_other_uc;
 
 	if ((flags & MT7902_RX_FILTER_FCSFAIL) == 0)
 		rfcr |= drop_fcsfail;
