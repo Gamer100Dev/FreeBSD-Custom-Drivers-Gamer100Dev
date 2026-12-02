@@ -1052,9 +1052,9 @@ mt7902_mcu_set_channel_domain(struct mt7902_softc *sc)
 	} __packed entry, *table;
 	struct ieee80211_channel *chan;
 	uint8_t *payload;
-	size_t payload_len, nentries;
+	size_t payload_len, nentries, j;
 	uint32_t flags;
-	int i, j, error;
+	int i, error;
 
 	bzero(&hdr, sizeof(hdr));
 	/*
