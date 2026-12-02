@@ -1,0 +1,8 @@
+dev.mt7902_native.0.rx_debug: 0
+dev.mt7902_native.0.hw_start: 1
+dev.mt7902_native.0.%iommu: rid=0x200
+dev.mt7902_native.0.%parent: pci4
+dev.mt7902_native.0.%pnpinfo: vendor=0x14c3 device=0x7902 subvendor=0x1a3b subdevice=0x5520 class=0x028000
+dev.mt7902_native.0.%location: slot=0 function=0 dbsf=pci0:2:0:0 handle=\_SB_.PC00.RP07.PXSX
+dev.mt7902_native.0.%driver: mt7902_native
+dev.mt7902_native.0.%desc: MediaTek MT7902 Wi-Fi 6 PCIe (native FreeBSD port)

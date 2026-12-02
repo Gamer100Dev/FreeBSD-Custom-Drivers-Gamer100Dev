@@ -1,0 +1,39 @@
+wlan1: flags=8802<BROADCAST,SIMPLEX,MULTICAST> metric 0 mtu 1500
+	options=0
+	ether 02:79:08:00:a8:41
+	groups: wlan
+	ssid "" channel 1 (2412 MHz 11b) bssid 00:00:00:00:00:00
+	regdomain ETSI country RO anywhere -ecm authmode OPEN -wps -tsn
+	privacy OFF deftxkey UNDEF
+	powersavemode OFF powersavesleep 100 txpower 30 txpowmax 50.0 -dotd
+	rtsthreshold 2346 fragthreshold 2346 bmiss 7
+	11a     ucast NONE    mgmt  6 Mb/s mcast  6 Mb/s maxretry 6
+	11b     ucast NONE    mgmt  1 Mb/s mcast  1 Mb/s maxretry 6
+	11g     ucast NONE    mgmt  1 Mb/s mcast  1 Mb/s maxretry 6
+	11na    ucast NONE    mgmt  6 Mb/s mcast  6 Mb/s maxretry 6
+	11ng    ucast NONE    mgmt  1 Mb/s mcast  1 Mb/s maxretry 6
+	11ac    ucast NONE    mgmt  6 Mb/s mcast  6 Mb/s maxretry 6
+	scanvalid 60 -bgscan bgscanintvl 300 bgscanidle 250
+	roam:11a     rssi    7dBm rate 12 Mb/s
+	roam:11b     rssi    7dBm rate  1 Mb/s
+	roam:11g     rssi    7dBm rate  5 Mb/s
+	roam:11na    rssi    7dBm  MCS  1    
+	roam:11ng    rssi    7dBm  MCS  1    
+	roam:11ac    rssi    7dBm  MCS  1    
+	-pureg protmode CTS ht htcompat ampdu ampdulimit 8k ampdudensity NA
+	-amsdutx amsdurx shortgi htprotmode RTSCTS -puren -smps -rifs
+	-stbctx stbcrx ldpc -uapsd vht vht40 vht80 -vht160 -vht80p80 wme
+	-burst -dwds roaming AUTO bintval 0
+	AC_BE cwmin  0 cwmax  0 aifs  0 txopLimit   0 -acm ack
+	      cwmin  0 cwmax  0 aifs  0 txopLimit   0 -acm
+	AC_BK cwmin  0 cwmax  0 aifs  0 txopLimit   0 -acm ack
+	      cwmin  0 cwmax  0 aifs  0 txopLimit   0 -acm
+	AC_VI cwmin  0 cwmax  0 aifs  0 txopLimit   0 -acm ack
+	      cwmin  0 cwmax  0 aifs  0 txopLimit   0 -acm
+	AC_VO cwmin  0 cwmax  0 aifs  0 txopLimit   0 -acm ack
+	      cwmin  0 cwmax  0 aifs  0 txopLimit   0 -acm
+	parent interface: mt7902_native0
+	media: IEEE 802.11 Wireless Ethernet autoselect (autoselect)
+	status: no carrier
+	nd6 options=29<PERFORMNUD,IFDISABLED,AUTO_LINKLOCAL>
+	drivername: wlan1

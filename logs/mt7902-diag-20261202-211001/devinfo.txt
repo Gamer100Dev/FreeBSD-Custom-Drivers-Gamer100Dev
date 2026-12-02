@@ -1,0 +1,491 @@
+nexus0
+  efirtc0 <EFI Realtime Clock>
+  smbios0 <System Management BIOS>
+  cryptosoft0 <software crypto>
+  aesni0 <AES-CBC,AES-CCM,AES-GCM,AES-ICM,AES-XTS,SHA1,SHA256>
+  ram0 <System RAM>
+      I/O memory addresses:
+          0x0-0x9dfff
+          0x9f000-0x9ffff
+          0x100000-0x6d5b9fff
+          0x727ff000-0x727fffff
+          0x100000000-0x47f7fffff
+  apic0 <APIC resources>
+      I/O memory addresses:
+          0xfec00000-0xfec0001f
+  acpi0 <_ASUS_ Notebook>
+      Interrupt request lines:
+          0x9
+      I/O ports:
+          0x2e-0x2f
+          0x4e-0x4f
+          0x61
+          0x63
+          0x65
+          0x67
+          0x70
+          0x80
+          0x92
+          0xb2-0xb3
+          0x680-0x69f
+          0x164e-0x164f
+          0x1854-0x1857
+          0x2000-0x20fe
+      I/O memory addresses:
+          0xc0000000-0xcfffffff
+          0xfed20000-0xfed8ffff
+          0xfed90000-0xfed93fff
+          0xfeda0000-0xfeda0fff
+          0xfeda1000-0xfeda1fff
+          0xfedc0000-0xfedc7fff
+          0xfee00000-0xfeefffff
+    acpi_ec0 <Embedded Controller: GPE 0x6e, ECDT> pnpinfo _HID=PNP0C09 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_
+        I/O ports:
+            0x62
+            0x66
+    pcib0 <ACPI Host-PCI bridge> pnpinfo _HID=PNP0A08 _UID=0 _CID=PNP0A03 at handle=\_SB_.PC00
+        I/O ports:
+            0xcf8-0xcff
+      pci0 <ACPI PCI bus>
+          PCI domain 0 bus numbers:
+              0
+        hostb0 <Host to PCI bridge> pnpinfo vendor=0x8086 device=0x4609 subvendor=0x1043 subdevice=0x1633 class=0x060000 at slot=0 function=0 dbsf=pci0:0:0:0 handle=\_SB_.PC00.MC__
+        vgapci0 <VGA-compatible display> pnpinfo vendor=0x8086 device=0x46b3 subvendor=0x1043 subdevice=0x286d class=0x030000 at slot=2 function=0 dbsf=pci0:0:2:0 handle=\_SB_.PC00.GFX0
+            Interrupt request lines:
+                0x95
+            I/O ports:
+                0x3000-0x303f
+            I/O memory addresses:
+                0x4000000000-0x400fffffff
+                0x6004000000-0x6004ffffff
+          drmn0 <drmn>
+            drm128
+            drm0
+              drm1
+                lkpi_iic9 <LinuxKPI I2C>
+                  iicbus9 <Philips I2C bus>
+                    iic9 <I2C generic I/O> at addr=0
+              drm2
+            lkpi_iic0 <LinuxKPI I2C>
+              iicbus0 <Philips I2C bus>
+                iic0 <I2C generic I/O> at addr=0
+            lkpi_iic1 <LinuxKPI I2C>
+              iicbus1 <Philips I2C bus>
+                iic1 <I2C generic I/O> at addr=0
+            lkpi_iic2 <LinuxKPI I2C>
+              iicbus2 <Philips I2C bus>
+                iic2 <I2C generic I/O> at addr=0
+            lkpi_iic3 <LinuxKPI I2C>
+              iicbus3 <Philips I2C bus>
+                iic3 <I2C generic I/O> at addr=0
+            lkpi_iic4 <LinuxKPI I2C>
+              iicbus4 <Philips I2C bus>
+                iic4 <I2C generic I/O> at addr=0
+            lkpi_iic5 <LinuxKPI I2C>
+              iicbus5 <Philips I2C bus>
+                iic5 <I2C generic I/O> at addr=0
+            lkpi_iic6 <LinuxKPI I2C>
+              iicbus6 <Philips I2C bus>
+                iic6 <I2C generic I/O> at addr=0
+            lkpi_iic7 <LinuxKPI I2C>
+              iicbus7 <Philips I2C bus>
+                iic7 <I2C generic I/O> at addr=0
+            lkpi_iic8 <LinuxKPI I2C>
+              iicbus8 <Philips I2C bus>
+                iic8 <I2C generic I/O> at addr=0
+            fbd0
+        unknown pnpinfo vendor=0x8086 device=0x461d subvendor=0x1043 subdevice=0x1633 class=0x118000 at slot=4 function=0 dbsf=pci0:0:4:0 handle=\_SB_.PC00.TCPU
+            I/O memory addresses:
+                0x6005200000-0x600521ffff
+        unknown pnpinfo vendor=0x8086 device=0x09ab subvendor=0x0000 subdevice=0x0000 class=0x088000 at slot=6 function=0 dbsf=pci0:0:6:0 handle=\_SB_.PC00.PEG0
+        unknown pnpinfo vendor=0x8086 device=0x464f subvendor=0x1043 subdevice=0x1633 class=0x088000 at slot=8 function=0 dbsf=pci0:0:8:0 handle=\_SB_.PC00.GNA0
+            I/O memory addresses:
+                0x600524d000-0x600524dfff
+        unknown pnpinfo vendor=0x8086 device=0x467d subvendor=0x0000 subdevice=0x0000 class=0x118000 at slot=10 function=0 dbsf=pci0:0:10:0
+            I/O memory addresses:
+                0x6005230000-0x6005237fff
+        pcib1 <Intel Volume Management Device> pnpinfo vendor=0x8086 device=0x467f subvendor=0x8086 subdevice=0x0000 class=0x010400 at slot=14 function=0 dbsf=pci0:0:14:0 handle=\_SB_.PC00.VMD0
+            Interrupt request lines:
+                0x80
+                0x81
+                0x82
+                0x83
+                0x84
+                0x85
+                0x86
+                0x87
+                0x88
+                0x89
+                0x8a
+                0x8b
+                0x8c
+                0x8d
+                0x8e
+                0x8f
+                0x90
+                0x91
+                0x92
+            I/O memory addresses:
+                0x82000000-0x83ffffff
+                0x6002000000-0x6003ffffff
+                0x6005100000-0x60051fffff
+          pci1 <PCI bus>
+              pcib1 bus numbers:
+                  224
+            pcib2 <PCI-PCI bridge> pnpinfo vendor=0x8086 device=0x464d subvendor=0x0000 subdevice=0x0000 class=0x060400 at slot=6 function=0 dbsf=pci65534:224:6:0
+                pcib1 bus numbers:
+                    225
+                pcib1 memory window:
+                    0x82000000-0x820fffff
+              pci2 <PCI bus>
+                  pcib2 bus numbers:
+                      225
+                nvme0 <Generic NVMe Device> pnpinfo vendor=0x1344 device=0x5413 subvendor=0x1344 subdevice=0x1100 class=0x010802 at slot=0 function=0 dbsf=pci65534:225:0:0
+                    Interrupt request lines:
+                        0x81
+                        0x82
+                        0x83
+                    pcib2 memory window:
+                        0x82000000-0x82003fff
+        xhci0 <Intel Alder Lake USB 3.2 controller> pnpinfo vendor=0x8086 device=0x51ed subvendor=0x1043 subdevice=0x201f class=0x0c0330 at slot=20 function=0 dbsf=pci0:0:20:0 handle=\_SB_.PC00.XHCI
+            Interrupt request lines:
+                0x93
+            I/O memory addresses:
+                0x6005220000-0x600522ffff
+          usbus0
+            uhub0 <Intel XHCI root HUB, class 9/0, rev 3.00/1.00, addr 1>
+              axge0 <ASIX Elec. Corp. AX88179, rev 2.10/1.00, addr 1> pnpinfo vendor=0x0b95 product=0x1790 devclass=0xff devsubclass=0xff devproto=0x00 sernum="007CC2C63DC1BF" release=0x0100 mode=host intclass=0xff intsubclass=0xff intprotocol=0x00 at bus=0 hubaddr=1 port=3 devaddr=2 interface=0 ugen=ugen0.2
+                miibus0 <MII bus>
+                  rgephy0 <RTL8169S/8110S/8211 1000BASE-T media interface> pnpinfo oui=0xe04c model=0x11 rev=0x5 at phyno=3
+              ubt0 <MediaTek Inc. WirelessDevice, class 239/2, rev 2.10/1.00, addr 3> pnpinfo vendor=0x13d3 product=0x3579 devclass=0xef devsubclass=0x02 devproto=0x01 sernum="000000000" release=0x0100 mode=host intclass=0xe0 intsubclass=0x01 intprotocol=0x01 at bus=0 hubaddr=1 port=10 devaddr=4 interface=0 ugen=ugen0.4
+        unknown pnpinfo vendor=0x8086 device=0x51ef subvendor=0x1043 subdevice=0x1633 class=0x050000 at slot=20 function=2 dbsf=pci0:0:20:2
+            I/O memory addresses:
+                0x6005244000-0x6005247fff
+                0x600524c000-0x600524cfff
+        ig4iic0 <Intel Alder Lake-P I2C Controller-0> pnpinfo vendor=0x8086 device=0x51e8 subvendor=0x1043 subdevice=0x1633 class=0x0c8000 at slot=21 function=0 dbsf=pci0:0:21:0 handle=\_SB_.PC00.I2C0
+            Interrupt request lines:
+                0x1b
+            I/O memory addresses:
+                0x80800000-0x80800fff
+          iicbus10 <Philips I2C bus (ACPI-hinted)>
+            iic10 <I2C generic I/O> at addr=0
+        ig4iic1 <Intel Alder Lake-P I2C Controller-1> pnpinfo vendor=0x8086 device=0x51e9 subvendor=0x1043 subdevice=0x1633 class=0x0c8000 at slot=21 function=1 dbsf=pci0:0:21:1 handle=\_SB_.PC00.I2C1
+            Interrupt request lines:
+                0x34
+            I/O memory addresses:
+                0x80801000-0x80801fff
+          iicbus11 <Philips I2C bus (ACPI-hinted)>
+            iichid0 <ASUP1200:01 093A:200A I2C HID device> pnpinfo _HID=ASUP1200 _UID=1 _CID=PNP0C50 at addr=0x15 handle=\_SB_.PC00.I2C1.ETPD
+                Interrupt request lines:
+                    0x28
+              hidbus0 <HID bus>
+                hms0 <ASUP1200:01 093A:200A Mouse> pnpinfo page=0x0001 usage=0x0002 bus=0x18 vendor=0x093a product=0x200a version=0x0e03 _HID=ASUP1200 at index=0
+                hmt0 <ASUP1200:01 093A:200A TouchPad> pnpinfo page=0x000d usage=0x0005 bus=0x18 vendor=0x093a product=0x200a version=0x0e03 _HID=ASUP1200 at index=1
+                hconf0 <ASUP1200:01 093A:200A Configuration> pnpinfo page=0x000d usage=0x000e bus=0x18 vendor=0x093a product=0x200a version=0x0e03 _HID=ASUP1200 at index=2
+                unknown pnpinfo page=0xff00 usage=0x0001 bus=0x18 vendor=0x093a product=0x200a version=0x0e03 _HID=ASUP1200 at index=3
+            iic11 <I2C generic I/O> at addr=0
+        unknown pnpinfo vendor=0x8086 device=0x51e0 subvendor=0x1043 subdevice=0x1633 class=0x078000 at slot=22 function=0 dbsf=pci0:0:22:0 handle=\_SB_.PC00.HECI
+            I/O memory addresses:
+                0x6005249000-0x6005249fff
+        pcib3 <ACPI PCI-PCI bridge> pnpinfo vendor=0x8086 device=0x51b8 subvendor=0x1043 subdevice=0x1633 class=0x060400 at slot=28 function=0 dbsf=pci0:0:28:0 handle=\_SB_.PC00.RP01
+            PCI domain 0 bus numbers:
+                1
+          pci3 <ACPI PCI bus>
+              pcib3 bus numbers:
+                  1
+        pcib4 <ACPI PCI-PCI bridge> pnpinfo vendor=0x8086 device=0x51be subvendor=0x1043 subdevice=0x1633 class=0x060400 at slot=28 function=6 dbsf=pci0:0:28:6 handle=\_SB_.PC00.RP07
+            I/O memory addresses:
+                0x84000000-0x840fffff
+                0x6000000000-0x60000fffff
+            PCI domain 0 bus numbers:
+                2
+          pci4 <ACPI PCI bus>
+              pcib4 bus numbers:
+                  2
+            mt7902_native0 <MediaTek MT7902 Wi-Fi 6 PCIe (native FreeBSD port)> pnpinfo vendor=0x14c3 device=0x7902 subvendor=0x1a3b subdevice=0x5520 class=0x028000 at slot=0 function=0 dbsf=pci0:2:0:0 handle=\_SB_.PC00.RP07.PXSX
+                Interrupt request lines:
+                    0x96
+                pcib4 memory window:
+                    0x84000000-0x84007fff
+                pcib4 prefetch window:
+                    0x6000000000-0x60000fffff
+        isab0 <PCI-ISA bridge> pnpinfo vendor=0x8086 device=0x5182 subvendor=0x1043 subdevice=0x1633 class=0x060100 at slot=31 function=0 dbsf=pci0:0:31:0 handle=\_SB_.PC00.LPCB
+          isa0 <ISA bus>
+            sc0
+            vga0
+            atrtc0 <AT realtime clock>
+        hdac0 <Intel Alder Lake-P HDA Controller> pnpinfo vendor=0x8086 device=0x51c8 subvendor=0x1043 subdevice=0x1e1f class=0x040380 at slot=31 function=3 dbsf=pci0:0:31:3 handle=\_SB_.PC00.HDAS
+            Interrupt request lines:
+                0x94
+            I/O memory addresses:
+                0x6005000000-0x60050fffff
+                0x6005240000-0x6005243fff
+          hdacc0 <Realtek ALC256 HDA CODEC> pnpinfo vendor=0x10ec device=0x0256 revision=0x00 stepping=0x02 at cad=0
+            hdaa0 <Realtek ALC256 Audio Function Group> pnpinfo type=0x01 subsystem=0x10431e1f at nid=1
+              pcm0 <Realtek ALC256 (Internal Analog)> at nid=20,18
+              pcm1 <Realtek ALC256 (Right Analog Headphones)> at nid=33
+        ichsmb0 <Intel Alder Lake SMBus controller> pnpinfo vendor=0x8086 device=0x51a3 subvendor=0x1043 subdevice=0x1633 class=0x0c0500 at slot=31 function=4 dbsf=pci0:0:31:4 handle=\_SB_.PC00.SBUS
+            Interrupt request lines:
+                0x10
+            I/O ports:
+                0xefa0-0xefbf
+            I/O memory addresses:
+                0x6005248000-0x60052480ff
+          smbus0 <System Management Bus>
+        unknown pnpinfo vendor=0x8086 device=0x51a4 subvendor=0x1043 subdevice=0x1633 class=0x0c8000 at slot=31 function=5 dbsf=pci0:0:31:5
+            I/O memory addresses:
+                0xfe010000-0xfe010fff
+    unknown pnpinfo _HID=none _UID=0 _CID=none at handle=\_SB_.PC00.PEG1.PXP_
+    unknown pnpinfo _HID=none _UID=0 _CID=none at handle=\_SB_.PC00.PEG2.PXP_
+    unknown pnpinfo _HID=none _UID=0 _CID=none at handle=\_SB_.PC00.PEG0.PXP_
+    unknown pnpinfo _HID=PNP0C09 _UID=1 _CID=none at handle=\_SB_.PC00.LPCB.H_EC (disabled)
+    unknown pnpinfo _HID=PNP0C0A _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.H_EC.BAT0 (disabled)
+    unknown pnpinfo _HID=PNP0C0A _UID=1 _CID=none at handle=\_SB_.PC00.LPCB.H_EC.BAT1 (disabled)
+    unknown pnpinfo _HID=PNP0C0A _UID=2 _CID=none at handle=\_SB_.PC00.LPCB.H_EC.BAT2 (disabled)
+    unknown pnpinfo _HID=PNP0C0D _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.H_EC.LID0 (disabled)
+    hpet0 <High Precision Event Timer> pnpinfo _HID=PNP0103 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.HPET
+        Interrupt request lines:
+            0x78
+            0x79
+            0x7a
+            0x7b
+            0x7c
+            0x7d
+            0x7e
+            0x7f
+        I/O memory addresses:
+            0xfed00000-0xfed003ff
+    unknown pnpinfo _HID=PNP0000 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.IPIC
+        I/O ports:
+            0x20-0x21
+            0x24-0x25
+            0x28-0x29
+            0x2c-0x2d
+            0x30-0x31
+            0x34-0x35
+            0x38-0x39
+            0x3c-0x3d
+            0xa0-0xa1
+            0xa4-0xa5
+            0xa8-0xa9
+            0xac-0xad
+            0xb0-0xb1
+            0xb4-0xb5
+            0xb8-0xb9
+            0xbc-0xbd
+            0x4d0-0x4d1
+    unknown pnpinfo _HID=PNP0C04 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.MATH (disabled)
+    acpi_sysresource0 <System Resource> pnpinfo _HID=PNP0C02 _UID=2 _CID=none at handle=\_SB_.PC00.LPCB.LDRC
+    atrtc1 <AT realtime clock> pnpinfo _HID=PNP0B00 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.RTC_
+        Interrupt request lines:
+            0x8
+    attimer0 <AT timer> pnpinfo _HID=PNP0100 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.TIMR
+        Interrupt request lines:
+            0x0
+        I/O ports:
+            0x40-0x43
+            0x50-0x53
+    acpi_sysresource1 <System Resource> pnpinfo _HID=INTC1099 _UID=0 _CID=PNP0C02 at handle=\_SB_.PC00.LPCB.CWDT
+    unknown pnpinfo _HID=PNP0C09 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_ (disabled)
+    acpi_acad0 <AC Adapter> pnpinfo _HID=ACPI0003 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_.AC0_
+    acpi_lid0 <Control Method Lid Switch> pnpinfo _HID=PNP0C0D _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_.LID_
+    battery0 <ACPI Control Method Battery> pnpinfo _HID=PNP0C0A _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_.BAT0
+    unknown pnpinfo _HID=INTC1046 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_.SEN1
+    unknown pnpinfo _HID=INTC1046 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_.SEN2
+    unknown pnpinfo _HID=INTC1046 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_.SEN3
+    unknown pnpinfo _HID=INTC1046 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_.SEN4
+    unknown pnpinfo _HID=INTC1046 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_.SEN5
+    unknown pnpinfo _HID=INTC1046 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_.SEN6
+    unknown pnpinfo _HID=INTC1046 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_.SEN7
+    unknown pnpinfo _HID=INTC1046 _UID=0 _CID=none at handle=\_SB_.PC00.LPCB.EC0_.SEN8
+    atkbdc0 <Keyboard controller (i8042)> pnpinfo _HID=ATK3001 _UID=0 _CID=PNP030B at handle=\_SB_.PC00.LPCB.PS2K
+        Interrupt request lines:
+            0x1
+        I/O ports:
+            0x60
+            0x64
+      atkbd0 <AT Keyboard>
+      psm0
+    unknown pnpinfo _HID=none _UID=0 _CID=none at handle=\_SB_.PC00.RP09.PXP_
+    unknown pnpinfo _HID=none _UID=0 _CID=none at handle=\_SB_.PC00.RP07.PXSX.WRST
+    unknown pnpinfo _HID=none _UID=0 _CID=none at handle=\_SB_.PC00.RP07.PXSX.DRST
+    unknown pnpinfo _HID=none _UID=0 _CID=none at handle=\_SB_.PC00.RP08.PXP_
+    unknown pnpinfo _HID=ABCD0000 _UID=2 _CID=PNP0C15 at handle=\_SB_.PC00.DOCK (disabled)
+    unknown pnpinfo _HID=none _UID=0 _CID=none at handle=\_SB_.PC00.XHCI.RHUB.HS10.BTRT
+    acpi_syscontainer0 <System Container> pnpinfo _HID=none _UID=0 _CID=PRP00001 at handle=\_SB_.PC00.HDAS.IDA_.SNDW
+    acpi_syscontainer1 <System Container> pnpinfo _HID=none _UID=0 _CID=PRP00001 at handle=\_SB_.PC00.HDAS.IDA_.UAOL
+    unknown pnpinfo _HID=INT00000 _UID=1 _CID=none at handle=\_SB_.PC00.I2C0.HDAC (disabled)
+    unknown pnpinfo _HID=MCHP1930 _UID=0 _CID=none at handle=\_SB_.PC00.I2C1.PA06 (disabled)
+    unknown pnpinfo _HID=INT3471 _UID=0 _CID=none at handle=\_SB_.PC00.I2C2.CAM0 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=0 _CID=none at handle=\_SB_.PC00.I2C2.PMIC (disabled)
+    unknown pnpinfo _HID=INT3474 _UID=0 _CID=none at handle=\_SB_.PC00.I2C4.CAM1 (disabled)
+    unknown pnpinfo _HID=MCHP1930 _UID=0 _CID=none at handle=\_SB_.PC00.I2C5.PA01 (disabled)
+    unknown pnpinfo _HID=MCHP1930 _UID=0 _CID=none at handle=\_SB_.PC00.I2C5.PA02 (disabled)
+    unknown pnpinfo _HID=MCHP1930 _UID=0 _CID=none at handle=\_SB_.PC00.I2C5.PA03 (disabled)
+    unknown pnpinfo _HID=MCHP1930 _UID=0 _CID=none at handle=\_SB_.PC00.I2C5.PA04 (disabled)
+    unknown pnpinfo _HID=MCHP1930 _UID=0 _CID=none at handle=\_SB_.PC00.I2C5.PA05 (disabled)
+    unknown pnpinfo _HID=MCHP1930 _UID=0 _CID=none at handle=\_SB_.PC00.I2C5.PA06 (disabled)
+    unknown pnpinfo _HID=INT33E1 _UID=0 _CID=none at handle=\_SB_.PC00.UA00.BTH0 (disabled)
+    unknown pnpinfo _HID=none _UID=0 _CID=none at handle=\_SB_.PC00.CNVW.WRST
+    acpi_sysresource2 <System Resource> pnpinfo _HID=PNP0C02 _UID=1 _CID=none at handle=\_SB_.PC00.PDRC
+    unknown pnpinfo _HID=INT3472 _UID=0 _CID=none at handle=\_SB_.PC00.DSC0 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=1 _CID=none at handle=\_SB_.PC00.DSC1 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=2 _CID=none at handle=\_SB_.PC00.DSC2 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=3 _CID=none at handle=\_SB_.PC00.DSC3 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=4 _CID=none at handle=\_SB_.PC00.DSC4 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=5 _CID=none at handle=\_SB_.PC00.DSC5 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=10 _CID=none at handle=\_SB_.PC00.CLP0 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=11 _CID=none at handle=\_SB_.PC00.CLP1 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=12 _CID=none at handle=\_SB_.PC00.CLP2 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=13 _CID=none at handle=\_SB_.PC00.CLP3 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=14 _CID=none at handle=\_SB_.PC00.CLP4 (disabled)
+    unknown pnpinfo _HID=INT3472 _UID=15 _CID=none at handle=\_SB_.PC00.CLP5 (disabled)
+    unknown pnpinfo _HID=OVTID858 _UID=0 _CID=none at handle=\_SB_.PC00.LNK0 (disabled)
+    unknown pnpinfo _HID=OVTI01AF _UID=1 _CID=none at handle=\_SB_.PC00.LNK1 (disabled)
+    unknown pnpinfo _HID=OVTI01AS _UID=2 _CID=none at handle=\_SB_.PC00.LNK2 (disabled)
+    unknown pnpinfo _HID=INT33BE _UID=3 _CID=none at handle=\_SB_.PC00.LNK3 (disabled)
+    unknown pnpinfo _HID=INT33BE _UID=4 _CID=none at handle=\_SB_.PC00.LNK4 (disabled)
+    unknown pnpinfo _HID=INT33BE _UID=5 _CID=none at handle=\_SB_.PC00.LNK5 (disabled)
+    unknown pnpinfo _HID=TXNW3643 _UID=0 _CID=none at handle=\_SB_.PC00.FLM0 (disabled)
+    unknown pnpinfo _HID=TXNW3643 _UID=1 _CID=none at handle=\_SB_.PC00.FLM1 (disabled)
+    unknown pnpinfo _HID=TXNW3643 _UID=2 _CID=none at handle=\_SB_.PC00.FLM2 (disabled)
+    unknown pnpinfo _HID=PWRC0000 _UID=3 _CID=none at handle=\_SB_.PC00.FLM3 (disabled)
+    unknown pnpinfo _HID=PWRC0000 _UID=4 _CID=none at handle=\_SB_.PC00.FLM4 (disabled)
+    unknown pnpinfo _HID=PWRC0000 _UID=5 _CID=none at handle=\_SB_.PC00.FLM5 (disabled)
+    unknown pnpinfo _HID=none _UID=0 _CID=none at handle=\_SB_.PC00.PAUD
+    pci_link0 <ACPI PCI Link LNKA> pnpinfo _HID=PNP0C0F _UID=1 _CID=none at handle=\_SB_.LNKA
+    pci_link1 <ACPI PCI Link LNKB> pnpinfo _HID=PNP0C0F _UID=2 _CID=none at handle=\_SB_.LNKB
+    pci_link2 <ACPI PCI Link LNKC> pnpinfo _HID=PNP0C0F _UID=3 _CID=none at handle=\_SB_.LNKC
+    pci_link3 <ACPI PCI Link LNKD> pnpinfo _HID=PNP0C0F _UID=4 _CID=none at handle=\_SB_.LNKD
+    pci_link4 <ACPI PCI Link LNKE> pnpinfo _HID=PNP0C0F _UID=5 _CID=none at handle=\_SB_.LNKE
+    pci_link5 <ACPI PCI Link LNKF> pnpinfo _HID=PNP0C0F _UID=6 _CID=none at handle=\_SB_.LNKF
+    pci_link6 <ACPI PCI Link LNKG> pnpinfo _HID=PNP0C0F _UID=7 _CID=none at handle=\_SB_.LNKG
+    pci_link7 <ACPI PCI Link LNKH> pnpinfo _HID=PNP0C0F _UID=8 _CID=none at handle=\_SB_.LNKH
+    unknown pnpinfo _HID=ACPI000E _UID=0 _CID=none at handle=\_SB_.AWAC
+    unknown pnpinfo _HID=PNP0C02 _UID=0 _CID=none at handle=\_SB_.PRRE (disabled)
+    acpi_sysresource3 <System Resource> pnpinfo _HID=PNP0C02 _UID=0 _CID=none at handle=\_SB_.IOTR
+    unknown pnpinfo _HID=PNP0C02 _UID=5 _CID=none at handle=\_SB_.URSC (disabled)
+    unknown pnpinfo _HID=PNP0C02 _UID=0 _CID=none at handle=\_SB_.UAH0 (disabled)
+    unknown pnpinfo _HID=INTC1055 _UID=0 _CID=none at handle=\_SB_.GPI0
+        I/O memory addresses:
+            0xfd690000-0xfd69ffff
+            0xfd6a0000-0xfd6affff
+            0xfd6d0000-0xfd6dffff
+            0xfd6e0000-0xfd6effff
+    unknown pnpinfo _HID=PNP0C02 _UID=0 _CID=none at handle=\_SB_.ICLK (disabled)
+    unknown pnpinfo _HID=INTC1001 _UID=0 _CID=none at handle=\_SB_.PTHH (disabled)
+    unknown pnpinfo _HID=PNP0C0E _UID=0 _CID=none at handle=\_SB_.SLPB (disabled)
+    unknown pnpinfo _HID=INT3519 _UID=0 _CID=none at handle=\_SB_.COEX (disabled)
+    cpu0 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=0 _CID=none at handle=\_SB_.PR00
+      acpi_perf0
+      hwpstate_intel0 <Intel Speed Shift>
+      p4tcc0
+      cpufreq0 <CPU frequency control>
+    cpu1 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=1 _CID=none at handle=\_SB_.PR01
+      acpi_perf1
+      hwpstate_intel1 <Intel Speed Shift>
+      p4tcc1
+      cpufreq1 <CPU frequency control>
+    cpu2 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=2 _CID=none at handle=\_SB_.PR02
+      acpi_perf2
+      hwpstate_intel2 <Intel Speed Shift>
+      p4tcc2
+      cpufreq2 <CPU frequency control>
+    cpu3 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=3 _CID=none at handle=\_SB_.PR03
+      acpi_perf3
+      hwpstate_intel3 <Intel Speed Shift>
+      p4tcc3
+      cpufreq3 <CPU frequency control>
+    cpu4 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=4 _CID=none at handle=\_SB_.PR04
+      acpi_perf4
+      hwpstate_intel4 <Intel Speed Shift>
+      p4tcc4
+      cpufreq4 <CPU frequency control>
+    cpu5 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=5 _CID=none at handle=\_SB_.PR05
+      acpi_perf5
+      hwpstate_intel5 <Intel Speed Shift>
+      p4tcc5
+      cpufreq5 <CPU frequency control>
+    cpu6 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=6 _CID=none at handle=\_SB_.PR06
+      acpi_perf6
+      hwpstate_intel6 <Intel Speed Shift>
+      p4tcc6
+      cpufreq6 <CPU frequency control>
+    cpu7 <ACPI CPU> pnpinfo _HID=ACPI0007 _UID=7 _CID=none at handle=\_SB_.PR07
+      acpi_perf7
+      hwpstate_intel7 <Intel Speed Shift>
+      p4tcc7
+      cpufreq7 <CPU frequency control>
+    unknown pnpinfo _HID=ACPI0007 _UID=8 _CID=none at handle=\_SB_.PR08
+    unknown pnpinfo _HID=ACPI0007 _UID=9 _CID=none at handle=\_SB_.PR09
+    unknown pnpinfo _HID=ACPI0007 _UID=10 _CID=none at handle=\_SB_.PR10
+    unknown pnpinfo _HID=ACPI0007 _UID=11 _CID=none at handle=\_SB_.PR11
+    unknown pnpinfo _HID=ACPI0007 _UID=12 _CID=none at handle=\_SB_.PR12
+    unknown pnpinfo _HID=ACPI0007 _UID=13 _CID=none at handle=\_SB_.PR13
+    unknown pnpinfo _HID=ACPI0007 _UID=14 _CID=none at handle=\_SB_.PR14
+    unknown pnpinfo _HID=ACPI0007 _UID=15 _CID=none at handle=\_SB_.PR15
+    unknown pnpinfo _HID=ACPI0007 _UID=16 _CID=none at handle=\_SB_.PR16
+    unknown pnpinfo _HID=ACPI0007 _UID=17 _CID=none at handle=\_SB_.PR17
+    unknown pnpinfo _HID=ACPI0007 _UID=18 _CID=none at handle=\_SB_.PR18
+    unknown pnpinfo _HID=ACPI0007 _UID=19 _CID=none at handle=\_SB_.PR19
+    unknown pnpinfo _HID=ACPI0007 _UID=20 _CID=none at handle=\_SB_.PR20
+    unknown pnpinfo _HID=ACPI0007 _UID=21 _CID=none at handle=\_SB_.PR21
+    unknown pnpinfo _HID=ACPI0007 _UID=22 _CID=none at handle=\_SB_.PR22
+    unknown pnpinfo _HID=ACPI0007 _UID=23 _CID=none at handle=\_SB_.PR23
+    unknown pnpinfo _HID=ACPI0007 _UID=24 _CID=none at handle=\_SB_.PR24
+    unknown pnpinfo _HID=ACPI0007 _UID=25 _CID=none at handle=\_SB_.PR25
+    unknown pnpinfo _HID=ACPI0007 _UID=26 _CID=none at handle=\_SB_.PR26
+    unknown pnpinfo _HID=ACPI0007 _UID=27 _CID=none at handle=\_SB_.PR27
+    unknown pnpinfo _HID=ACPI0007 _UID=28 _CID=none at handle=\_SB_.PR28
+    unknown pnpinfo _HID=ACPI0007 _UID=29 _CID=none at handle=\_SB_.PR29
+    unknown pnpinfo _HID=ACPI0007 _UID=30 _CID=none at handle=\_SB_.PR30
+    unknown pnpinfo _HID=ACPI0007 _UID=31 _CID=none at handle=\_SB_.PR31
+    unknown pnpinfo _HID=ACPI0007 _UID=32 _CID=none at handle=\_SB_.PR32
+    unknown pnpinfo _HID=ACPI0007 _UID=33 _CID=none at handle=\_SB_.PR33
+    unknown pnpinfo _HID=ACPI0007 _UID=34 _CID=none at handle=\_SB_.PR34
+    unknown pnpinfo _HID=ACPI0007 _UID=35 _CID=none at handle=\_SB_.PR35
+    unknown pnpinfo _HID=ACPI0007 _UID=36 _CID=none at handle=\_SB_.PR36
+    unknown pnpinfo _HID=ACPI0007 _UID=37 _CID=none at handle=\_SB_.PR37
+    unknown pnpinfo _HID=ACPI0007 _UID=38 _CID=none at handle=\_SB_.PR38
+    unknown pnpinfo _HID=ACPI0007 _UID=39 _CID=none at handle=\_SB_.PR39
+    unknown pnpinfo _HID=ACPI0007 _UID=40 _CID=none at handle=\_SB_.PR40
+    unknown pnpinfo _HID=ACPI0007 _UID=41 _CID=none at handle=\_SB_.PR41
+    unknown pnpinfo _HID=ACPI0007 _UID=42 _CID=none at handle=\_SB_.PR42
+    unknown pnpinfo _HID=ACPI0007 _UID=43 _CID=none at handle=\_SB_.PR43
+    unknown pnpinfo _HID=ACPI0007 _UID=44 _CID=none at handle=\_SB_.PR44
+    unknown pnpinfo _HID=ACPI0007 _UID=45 _CID=none at handle=\_SB_.PR45
+    unknown pnpinfo _HID=ACPI0007 _UID=46 _CID=none at handle=\_SB_.PR46
+    unknown pnpinfo _HID=ACPI0007 _UID=47 _CID=none at handle=\_SB_.PR47
+    unknown pnpinfo _HID=ACPI0007 _UID=48 _CID=none at handle=\_SB_.PR48
+    unknown pnpinfo _HID=ACPI0007 _UID=49 _CID=none at handle=\_SB_.PR49
+    unknown pnpinfo _HID=ACPI0007 _UID=50 _CID=none at handle=\_SB_.PR50
+    unknown pnpinfo _HID=ACPI0007 _UID=51 _CID=none at handle=\_SB_.PR51
+    unknown pnpinfo _HID=ACPI0007 _UID=52 _CID=none at handle=\_SB_.PR52
+    unknown pnpinfo _HID=ACPI0007 _UID=53 _CID=none at handle=\_SB_.PR53
+    unknown pnpinfo _HID=ACPI0007 _UID=54 _CID=none at handle=\_SB_.PR54
+    unknown pnpinfo _HID=ACPI0007 _UID=55 _CID=none at handle=\_SB_.PR55
+    unknown pnpinfo _HID=ACPI0007 _UID=56 _CID=none at handle=\_SB_.PR56
+    unknown pnpinfo _HID=ACPI0007 _UID=57 _CID=none at handle=\_SB_.PR57
+    unknown pnpinfo _HID=ACPI0007 _UID=58 _CID=none at handle=\_SB_.PR58
+    unknown pnpinfo _HID=ACPI0007 _UID=59 _CID=none at handle=\_SB_.PR59
+    unknown pnpinfo _HID=ACPI0007 _UID=60 _CID=none at handle=\_SB_.PR60
+    unknown pnpinfo _HID=ACPI0007 _UID=61 _CID=none at handle=\_SB_.PR61
+    unknown pnpinfo _HID=ACPI0007 _UID=62 _CID=none at handle=\_SB_.PR62
+    unknown pnpinfo _HID=ACPI0007 _UID=63 _CID=none at handle=\_SB_.PR63
+    unknown pnpinfo _HID=ACPI000C _UID=0 _CID=none at handle=\_SB_.PAGD (disabled)
+    acpi_wmi0 <ACPI-WMI mapping> pnpinfo _HID=PNP0C14 _UID=0 _CID=none at handle=\_SB_.WFDE
+    acpi_wmi1 <ACPI-WMI mapping> pnpinfo _HID=PNP0C14 _UID=0 _CID=none at handle=\_SB_.WFTE
+    unknown pnpinfo _HID=INT33A1 _UID=1 _CID=PNP0D80 at handle=\_SB_.PEPD
+    unknown pnpinfo _HID=INTC1092 _UID=0 _CID=none at handle=\_SB_.WCCD (disabled)
+    acpi_button0 <Power Button> pnpinfo _HID=PNP0C0C _UID=0 _CID=none at handle=\_SB_.PWRB
+    unknown pnpinfo _HID=MSFT0101 _UID=1 _CID=none at handle=\_SB_.TPM_
+    acpi_wmi2 <ACPI-WMI mapping> pnpinfo _HID=PNP0C14 _UID=0 _CID=none at handle=\_SB_.ATKD
+    unknown pnpinfo _HID=ASUS2018 _UID=0 _CID=none at handle=\_SB_.ASUP
+    unknown pnpinfo _HID=INTC1041 _UID=0 _CID=none at handle=\_SB_.IETM
+    unknown pnpinfo _HID=INT3533 _UID=0 _CID=none at handle=\_SB_.PMAX (disabled)
+    acpi_tz0 <Thermal Zone> pnpinfo _HID=none _UID=0 _CID=none at handle=\_TZ_.THRM
+    unknown pnpinfo _HID=INT3420 _UID=0 _CID=none at handle=\PSM_ (disabled)
+    unknown pnpinfo _HID=none _UID=0 _CID=none at handle=\PIN_
+    acpi_timer0 <24-bit timer at 3.579545MHz> pnpinfo unknown
+        I/O ports:
+            0x1808-0x180b

@@ -1,0 +1,93 @@
+hostb0@pci0:0:0:0:	class=0x060000 rev=0x04 hdr=0x00 vendor=0x8086 device=0x4609 subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    class      = bridge
+    subclass   = HOST-PCI
+vgapci0@pci0:0:2:0:	class=0x030000 rev=0x0c hdr=0x00 vendor=0x8086 device=0x46b3 subvendor=0x1043 subdevice=0x286d
+    vendor     = 'Intel Corporation'
+    device     = 'Alder Lake-UP3 GT1 [UHD Graphics]'
+    class      = display
+    subclass   = VGA
+none0@pci0:0:4:0:	class=0x118000 rev=0x04 hdr=0x00 vendor=0x8086 device=0x461d subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    device     = 'Alder Lake Innovation Platform Framework Processor Participant'
+    class      = dasp
+none1@pci0:0:6:0:	class=0x088000 rev=0x00 hdr=0x00 vendor=0x8086 device=0x09ab subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Intel Corporation'
+    device     = 'RST VMD Managed Controller'
+    class      = base peripheral
+none2@pci0:0:8:0:	class=0x088000 rev=0x04 hdr=0x00 vendor=0x8086 device=0x464f subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    device     = '12th Gen Core Processor Gaussian & Neural Accelerator'
+    class      = base peripheral
+none3@pci0:0:10:0:	class=0x118000 rev=0x01 hdr=0x00 vendor=0x8086 device=0x467d subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Intel Corporation'
+    device     = 'Platform Monitoring Technology'
+    class      = dasp
+pcib1@pci0:0:14:0:	class=0x010400 rev=0x00 hdr=0x00 vendor=0x8086 device=0x467f subvendor=0x8086 subdevice=0x0000
+    vendor     = 'Intel Corporation'
+    device     = 'Volume Management Device NVMe RAID Controller'
+    class      = mass storage
+    subclass   = RAID
+xhci0@pci0:0:20:0:	class=0x0c0330 rev=0x01 hdr=0x00 vendor=0x8086 device=0x51ed subvendor=0x1043 subdevice=0x201f
+    vendor     = 'Intel Corporation'
+    device     = 'Alder Lake PCH USB 3.2 xHCI Host Controller'
+    class      = serial bus
+    subclass   = USB
+none4@pci0:0:20:2:	class=0x050000 rev=0x01 hdr=0x00 vendor=0x8086 device=0x51ef subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    device     = 'Alder Lake PCH Shared SRAM'
+    class      = memory
+    subclass   = RAM
+ig4iic0@pci0:0:21:0:	class=0x0c8000 rev=0x01 hdr=0x00 vendor=0x8086 device=0x51e8 subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    device     = 'Alder Lake PCH Serial IO I2C Controller'
+    class      = serial bus
+ig4iic1@pci0:0:21:1:	class=0x0c8000 rev=0x01 hdr=0x00 vendor=0x8086 device=0x51e9 subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    device     = 'Alder Lake PCH Serial IO I2C Controller'
+    class      = serial bus
+none5@pci0:0:22:0:	class=0x078000 rev=0x01 hdr=0x00 vendor=0x8086 device=0x51e0 subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    device     = 'Alder Lake PCH HECI Controller'
+    class      = simple comms
+pcib3@pci0:0:28:0:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x8086 device=0x51b8 subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    class      = bridge
+    subclass   = PCI-PCI
+pcib4@pci0:0:28:6:	class=0x060400 rev=0x01 hdr=0x01 vendor=0x8086 device=0x51be subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    class      = bridge
+    subclass   = PCI-PCI
+isab0@pci0:0:31:0:	class=0x060100 rev=0x01 hdr=0x00 vendor=0x8086 device=0x5182 subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    device     = 'Alder Lake PCH eSPI Controller'
+    class      = bridge
+    subclass   = PCI-ISA
+hdac0@pci0:0:31:3:	class=0x040380 rev=0x01 hdr=0x00 vendor=0x8086 device=0x51c8 subvendor=0x1043 subdevice=0x1e1f
+    vendor     = 'Intel Corporation'
+    device     = 'Alder Lake PCH-P High Definition Audio Controller'
+    class      = multimedia
+    subclass   = HDA
+ichsmb0@pci0:0:31:4:	class=0x0c0500 rev=0x01 hdr=0x00 vendor=0x8086 device=0x51a3 subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    device     = 'Alder Lake PCH-P SMBus Host Controller'
+    class      = serial bus
+    subclass   = SMBus
+none6@pci0:0:31:5:	class=0x0c8000 rev=0x01 hdr=0x00 vendor=0x8086 device=0x51a4 subvendor=0x1043 subdevice=0x1633
+    vendor     = 'Intel Corporation'
+    device     = 'Alder Lake-P PCH SPI Controller'
+    class      = serial bus
+pcib2@pci65534:224:6:0:	class=0x060400 rev=0x04 hdr=0x01 vendor=0x8086 device=0x464d subvendor=0x0000 subdevice=0x0000
+    vendor     = 'Intel Corporation'
+    device     = '12th Gen Core Processor PCI Express x4 Controller'
+    class      = bridge
+    subclass   = PCI-PCI
+nvme0@pci65534:225:0:0:	class=0x010802 rev=0x03 hdr=0x00 vendor=0x1344 device=0x5413 subvendor=0x1344 subdevice=0x1100
+    vendor     = 'Micron Technology Inc'
+    device     = '2400 NVMe SSD (DRAM-less)'
+    class      = mass storage
+    subclass   = NVM
+mt7902_native0@pci0:2:0:0:	class=0x028000 rev=0x00 hdr=0x00 vendor=0x14c3 device=0x7902 subvendor=0x1a3b subdevice=0x5520
+    vendor     = 'MEDIATEK Corp.'
+    device     = 'MT7902 802.11ax PCIe Wireless Network Adapter [Filogic 310]'
+    class      = network
