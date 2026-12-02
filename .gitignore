@@ -17,3 +17,7 @@
 /sys/dev/mt76/mt7902/machine
 /sys/dev/mt76/mt7902/x86
 /sys/dev/mt76/mt7902/i386
+
+# Generated crash dumps
+*.core
+core
