@@ -231,3 +231,32 @@ control, complete hardware key management, power-save buffering, SAR/regulatory
 integration, autonomous firmware recovery and runtime power management. The
 Wi-Fi 5 HT/VHT/BA integration is code-connected but is not a claim of complete
 802.11n/ac interoperability until it passes physical-device testing.
+
+## Hardware diagnostic capture
+
+The committed diagnostic capture from 2026-12-02 did **not** contain a
+completed MT7902 connection attempt: the captured `wlan1` interface was
+administratively down in both snapshots, the scan and station files were
+empty, no WPA log was present, and no MT7902 scan/RX events followed VAP
+registration. Those logs confirm PCI attach, firmware startup and VAP
+registration only; they do not establish an authentication, association,
+WPA or RX-path failure.
+
+Use the experimental collector from the repository root:
+
+```sh
+sudo sh tools/mt7902-diagnose.sh wlan1 /etc/wpa_supplicant.conf 180
+```
+
+It requires root, verifies that the selected VAP is parented by
+`mt7902_nativeN`, checks `hw_start=1`, raises the VAP and verifies the
+administrative `UP` flag before starting WPA. It captures foreground
+`wpa_supplicant -dd` output, net80211 debug, dmesg, scan results, station
+state, driver sysctls and packet counters. It does not copy the WPA config.
+The archive is created under `/var/tmp`; inspect its WPA log for private
+network identifiers before sharing it.
+
+The collector improves evidence quality but is not a driver fix and has not
+yet completed an over-the-air validation run. Do not infer a radio-path defect
+from an empty scan/status snapshot unless the VAP was demonstrably UP and the
+collector produced a WPA log.
