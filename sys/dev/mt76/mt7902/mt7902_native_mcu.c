@@ -1013,7 +1013,7 @@ mt7902_mac_init(struct mt7902_softc *sc)
 	    &rts_req, sizeof(rts_req), true);
 	if (error != 0) {
 		device_printf(sc->dev,
-		    "MAC RTS protection threshold initialization failed: %d\\n",
+		    "MAC RTS protection threshold initialization failed: %d\n",
 		    error);
 		return (error);
 	}
