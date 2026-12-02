@@ -893,11 +893,44 @@ mt7902_mac_wtbl_update(struct mt7902_softc *sc, unsigned int idx,
 static int
 mt7902_mac_init(struct mt7902_softc *sc)
 {
+	static const bus_size_t tmac_ctcr0[] = {
+		0x820e40f4, /* MT_TMAC_CTCR0(0) */
+		0x820f40f4  /* MT_TMAC_CTCR0(1) */
+	};
+	static const bus_size_t rmac_mib_time0[] = {
+		0x820e53c4, /* MT_WF_RMAC_MIB_TIME0(0) */
+		0x820f53c4  /* MT_WF_RMAC_MIB_TIME0(1) */
+	};
+	static const bus_size_t rmac_mib_airtime0[] = {
+		0x820e5380, /* MT_WF_RMAC_MIB_AIRTIME0(0) */
+		0x820f5380  /* MT_WF_RMAC_MIB_AIRTIME0(1) */
+	};
+	static const bus_size_t mib_scr1[] = {
+		0x820ed004, /* MT_MIB_SCR1(0) */
+		0x820fd004  /* MT_MIB_SCR1(1) */
+	};
+	static const bus_size_t wtbl_rscr[] = {
+		0x820e9008, /* MT_WTBLOFF_TOP_RSCR(0) */
+		0x820f9008  /* MT_WTBLOFF_TOP_RSCR(1) */
+	};
 	static const bus_size_t dma_dcr0[] = {
 		0x820e7000, /* MT_DMA_DCR0(0) */
 		0x820f7000  /* MT_DMA_DCR0(1) */
 	};
+	struct {
+		uint8_t prot_idx;
+		uint8_t band;
+		uint8_t reserved[2];
+		uint32_t len_thresh;
+		uint32_t pkt_thresh;
+	} __packed rts_req;
 	const uint32_t max_rx_mask = 0x0000fff8; /* GENMASK(15, 3) */
+	const uint32_t tmac_reftime_mask = 0x0000003f; /* GENMASK(5, 0) */
+	const uint32_t tmac_ddlmt_enable = (1U << 17) | (1U << 18);
+	const uint32_t rmac_mib_enable = 1U << 30;
+	const uint32_t mib_duration_enable = (1U << 8) | (1U << 9);
+	const uint32_t rscr_mode_mask = 3U << 30;
+	const uint32_t rscr_param_mask = 3U << 24;
 	uint32_t value;
 	unsigned int band, idx;
 	int error;
@@ -924,6 +957,33 @@ mt7902_mac_init(struct mt7902_softc *sc)
 	}
 
 	/*
+	 * Complete mt792x_mac_init_band() for both RF bands. The receive DMA
+	 * length setup above is only one part of this sequence: TMAC delimiter
+	 * handling, RMAC/MIB timing, and WTBL instantaneous-RCPI selection must
+	 * also be initialized before the firmware starts using the MAC.
+	 */
+	for (band = 0; band < nitems(tmac_ctcr0); band++) {
+		value = mt7902_read(sc, tmac_ctcr0[band]);
+		value = (value & ~tmac_reftime_mask) | tmac_reftime_mask;
+		value |= tmac_ddlmt_enable;
+		mt7902_write(sc, tmac_ctcr0[band], value);
+
+		value = mt7902_read(sc, rmac_mib_time0[band]);
+		mt7902_write(sc, rmac_mib_time0[band], value | rmac_mib_enable);
+		value = mt7902_read(sc, rmac_mib_airtime0[band]);
+		mt7902_write(sc, rmac_mib_airtime0[band], value | rmac_mib_enable);
+
+		value = mt7902_read(sc, mib_scr1[band]);
+		mt7902_write(sc, mib_scr1[band], value | mib_duration_enable);
+
+		/* RCPI mode 0, instantaneous signal selection parameter 3. */
+		value = mt7902_read(sc, wtbl_rscr[band]);
+		value &= ~(rscr_mode_mask | rscr_param_mask);
+		value |= 3U << 24;
+		mt7902_write(sc, wtbl_rscr[band], value);
+	}
+
+	/*
 	 * Match upstream mt7921_mac_init(): initialize every WTBL entry's
 	 * admission counters before the firmware uses WCID 0 for management/
 	 * beacon traffic, WCID 19 for the station BSS, or WCID 1 for its peer.
@@ -942,6 +1002,21 @@ mt7902_mac_init(struct mt7902_softc *sc)
 	error = mt7902_mac_rx_route_init(sc);
 	if (error != 0)
 		return (error);
+
+	/* Match mt76_connac_mcu_set_rts_thresh(..., 0x92b, band 0). */
+	bzero(&rts_req, sizeof(rts_req));
+	rts_req.prot_idx = 1;
+	rts_req.band = 0;
+	rts_req.len_thresh = htole32(0x92b);
+	rts_req.pkt_thresh = htole32(0x2);
+	error = mt7902_mcu_send_cmd(sc, MT7902_MCU_EXT_CMD(0x3e),
+	    &rts_req, sizeof(rts_req), true);
+	if (error != 0) {
+		device_printf(sc->dev,
+		    "MAC RTS protection threshold initialization failed: %d\\n",
+		    error);
+		return (error);
+	}
 	device_printf(sc->dev,
 	    "MAC RX initialized: MDP_DCR1=%08x DCR0=%08x "
 	    "DMA_DCR0=%08x/%08x\n",
