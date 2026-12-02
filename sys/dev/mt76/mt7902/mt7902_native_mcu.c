@@ -1162,6 +1162,77 @@ mt7902_rxfilter_readback(struct mt7902_softc *sc, const char *stage)
 }
 
 /*
+ * Apply the Connac2 RMAC filter bits as well as the firmware SET_RX_FILTER
+ * command. The MT7921 MCU command is retained for firmware state, but on
+ * MT7902 the RFCR readback can retain DROP_A3_BSSID after FIF_OTHER_BSS was
+ * submitted. That bit rejects beacons/probe responses from every other BSS.
+ *
+ * The mapping follows mt7915_configure_filter(): OTHER_BSS controls the
+ * A3/TIM rejection group, FCSFAIL controls bad-FCS delivery, and CONTROL
+ * controls the protected control-frame filters.
+ */
+static void
+mt7902_mac_set_rxfilter(struct mt7902_softc *sc, uint32_t flags)
+{
+	const uint32_t drop_stbc_multi = 1U << 0;
+	const uint32_t drop_fcsfail = 1U << 1;
+	const uint32_t drop_probe_req = 1U << 4;
+	const uint32_t drop_mcast = 1U << 5;
+	const uint32_t drop_bcast = 1U << 6;
+	const uint32_t drop_mcast_filtered = 1U << 7;
+	const uint32_t drop_a3_mac = 1U << 8;
+	const uint32_t drop_a3_bssid = 1U << 9;
+	const uint32_t drop_a2_bssid = 1U << 10;
+	const uint32_t drop_other_beacon = 1U << 11;
+	const uint32_t drop_frame_report = 1U << 12;
+	const uint32_t drop_ctl_rsv = 1U << 13;
+	const uint32_t drop_cts = 1U << 14;
+	const uint32_t drop_rts = 1U << 15;
+	const uint32_t drop_duplicate = 1U << 16;
+	const uint32_t drop_other_bss = 1U << 17;
+	const uint32_t drop_other_tim = 1U << 19;
+	const uint32_t drop_unwanted_ctl = 1U << 21;
+	const uint32_t base_drop_mask = drop_other_bss | drop_other_beacon |
+	    drop_frame_report | drop_probe_req | drop_mcast_filtered |
+	    drop_mcast | drop_bcast | drop_duplicate | drop_a2_bssid |
+	    drop_unwanted_ctl | drop_stbc_multi;
+	const uint32_t other_bss_drop_mask =
+	    drop_other_tim | drop_a3_mac | drop_a3_bssid;
+	const uint32_t ctl1_mask =
+	    (1U << 4) | /* DROP_ACK */
+	    (1U << 5) | /* DROP_BF_POLL */
+	    (1U << 6) | /* DROP_BA */
+	    (1U << 7) | /* DROP_CFEND */
+	    (1U << 8);  /* DROP_CFACK */
+	uint32_t rfcr, rfcr1;
+
+	rfcr = mt7902_read(sc, MT7902_REG_WF_RFCR(0));
+	rfcr &= ~base_drop_mask;
+	if ((flags & MT7902_RX_FILTER_OTHER_BSS) == 0)
+		rfcr |= other_bss_drop_mask;
+	else
+		rfcr &= ~other_bss_drop_mask;
+
+	if ((flags & MT7902_RX_FILTER_FCSFAIL) == 0)
+		rfcr |= drop_fcsfail;
+	else
+		rfcr &= ~drop_fcsfail;
+
+	if ((flags & MT7902_RX_FILTER_CONTROL) == 0)
+		rfcr |= drop_cts | drop_rts | drop_ctl_rsv;
+	else
+		rfcr &= ~(drop_cts | drop_rts | drop_ctl_rsv);
+	mt7902_write(sc, MT7902_REG_WF_RFCR(0), rfcr);
+
+	rfcr1 = mt7902_read(sc, MT7902_REG_WF_RFCR1(0));
+	if ((flags & MT7902_RX_FILTER_CONTROL) == 0)
+		rfcr1 |= ctl1_mask;
+	else
+		rfcr1 &= ~ctl1_mask;
+	mt7902_write(sc, MT7902_REG_WF_RFCR1(0), rfcr1);
+}
+
+/*
  * Clear stale firmware BSS/beacon-filter state before an unassociated scan.
  * This mirrors mt7921_mcu_set_bss_pm(false): SET_BSS_ABORT is sent before
  * DROP_OTHER_BEACON is cleared so firmware no longer applies BSS-specific
@@ -1303,6 +1374,8 @@ mt7902_mcu_set_rxfilter(struct mt7902_softc *sc, uint32_t flags)
 		    error == 0 ? "submitted" : "failed", req.mode,
 		    flags, le32toh(req.bit_map), error);
 	DELAY(1000);
+	/* Enforce the requested receive policy in RMAC after firmware apply. */
+	mt7902_mac_set_rxfilter(sc, flags);
 	if (debug > 0 || scanning)
 		mt7902_rxfilter_readback(sc, "after-flags");
 	if (error != 0)
