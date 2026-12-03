@@ -16,6 +16,7 @@
 #define MT7902_RXD1_GROUP_4        (1U << 14)
 #define MT7902_RXD1_GROUP_5        (1U << 15)
 #define MT7902_RXD1_BAND_IDX       (1U << 28)
+#define MT7902_RXD1_CM             (1U << 23)
 #define MT7902_RXD2_HDR_TRANS      (1U << 13)
 #define MT7902_RXD2_HDR_OFFSET     (3U << 14)
 #define MT7902_RXD2_NON_AMPDU      (1U << 30)
