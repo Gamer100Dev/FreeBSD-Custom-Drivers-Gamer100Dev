@@ -24,6 +24,7 @@
 #include <net80211/ieee80211_var.h>
 #include <net80211/ieee80211_proto.h>
 #include <net80211/ieee80211_ht.h>
+#include <net80211/ieee80211_phy.h>
 
 #define MT7902_TXWI_LEN		32
 #define MT7902_TX_BATCH_SIZE	8
@@ -690,6 +691,79 @@ mt7902_radio_start(struct mt7902_softc *sc, struct ieee80211_channel *c)
 	return (0);
 }
 
+/*
+ * Program the Connac2 timing registers for the active channel.  This is the
+ * FreeBSD net80211 equivalent of mt792x_mac_set_timeing(): the upstream
+ * driver refreshes CCK/OFDM detection timeouts, inter-frame spacing and the
+ * CF-END rate after every successful channel switch.  FreeBSD exposes the
+ * radio-wide slot time through IEEE80211_GET_SLOTTIME(); it has no generic
+ * coverage-class setting, so the upstream coverage offset remains zero.
+ */
+static void
+mt7902_mac_set_timing(struct mt7902_softc *sc,
+    const struct ieee80211_channel *c)
+{
+	const bus_size_t arb_scr = 0x820e3080; /* MT_ARB_SCR(0) */
+	const bus_size_t tmac_cdtr = 0x820e4090; /* MT_TMAC_CDTR(0) */
+	const bus_size_t tmac_odtr = 0x820e4094; /* MT_TMAC_ODTR(0) */
+	const bus_size_t tmac_icr0 = 0x820e40a4; /* MT_TMAC_ICR0(0) */
+	const bus_size_t agg_acr0 = 0x820e2084; /* MT_AGG_ACR0(0) */
+	const uint32_t arb_disable = (1U << 8) | (1U << 9);
+	const uint32_t cck_timeout = 231U | (48U << 16);
+	const uint32_t ofdm_timeout = 60U | (28U << 16);
+	const uint32_t ifs_eifs = 360U;
+	const uint32_t ifs_rifs = 2U;
+	const uint32_t cfend_rate_default = 0x49U; /* OFDM 24 Mbps */
+	const uint32_t cfend_rate_11b = 0x03U; /* 11b long preamble, 11 Mbps */
+	uint32_t arb, slot_time, sifs, timing, cfend_rate;
+
+	if (sc == NULL || c == NULL)
+		return;
+
+	/*
+	 * Halt MAC TX/RX while changing timing, as mt792x_mac_set_timeing()
+	 * does. Preserve unrelated arbitration-control bits.
+	 */
+	arb = mt7902_read(sc, arb_scr);
+	mt7902_write(sc, arb_scr, arb | arb_disable);
+	DELAY(1);
+
+	slot_time = IEEE80211_GET_SLOTTIME(&sc->ic);
+	sifs = IEEE80211_IS_CHAN_2GHZ(c) ? 10U : 16U;
+	timing = ifs_eifs | (ifs_rifs << 10) | (sifs << 16) |
+	    (slot_time << 24);
+	mt7902_write(sc, tmac_cdtr, cck_timeout);
+	mt7902_write(sc, tmac_odtr, ofdm_timeout);
+	mt7902_write(sc, tmac_icr0, timing);
+
+	cfend_rate = (slot_time < IEEE80211_DUR_SLOT ||
+	    !IEEE80211_IS_CHAN_2GHZ(c)) ? cfend_rate_default : cfend_rate_11b;
+	arb = mt7902_read(sc, agg_acr0);
+	mt7902_write(sc, agg_acr0,
+	    (arb & ~0x3fffU) | (cfend_rate & 0x3fffU));
+
+	arb = mt7902_read(sc, arb_scr);
+	mt7902_write(sc, arb_scr, arb & ~arb_disable);
+}
+
+/*
+ * net80211 calls ic_updateslot when association state changes the radio's
+ * short-slot setting. Keep the hardware IFS/CF-END timing synchronized with
+ * that change instead of waiting for the next channel switch.
+ */
+static void
+mt7902_update_slot(struct ieee80211com *ic)
+{
+	struct mt7902_softc *sc = ic->ic_softc;
+	bool running;
+
+	mtx_lock(&sc->mtx);
+	running = sc->hw_started && sc->radio_enabled && !sc->suspended;
+	mtx_unlock(&sc->mtx);
+	if (running && ic->ic_curchan != NULL)
+		mt7902_mac_set_timing(sc, ic->ic_curchan);
+}
+
 int
 mt7902_set_channel(struct mt7902_softc *sc, struct ieee80211_channel *c)
 {
@@ -711,6 +785,8 @@ mt7902_set_channel(struct mt7902_softc *sc, struct ieee80211_channel *c)
 	 */
 	error = mt7902_mcu_send_cmd(sc, MT7902_MCU_EXT_CMD(0x08), &req,
 	    sizeof(req), true);
+	if (error == 0)
+		mt7902_mac_set_timing(sc, c);
 	mtx_lock(&sc->mtx);
 	scanning = sc->scan_active;
 	linked = sc->station_linked != 0;
@@ -2967,6 +3043,7 @@ mt7902_net80211_attach(struct mt7902_softc *sc)
 	ic->ic_vap_delete = mt7902_vap_delete;
 	ic->ic_parent = mt7902_parent;
 	ic->ic_set_channel = mt7902_set_channel_cb;
+	ic->ic_updateslot = mt7902_update_slot;
 	ic->ic_scan_start = mt7902_scan_start;
 	ic->ic_scan_end = mt7902_scan_end;
 	ic->ic_raw_xmit = mt7902_raw_xmit;
