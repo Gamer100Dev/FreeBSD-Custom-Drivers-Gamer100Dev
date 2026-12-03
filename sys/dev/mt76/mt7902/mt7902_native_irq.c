@@ -295,6 +295,15 @@ mt7902_rx_data_frame(struct mt7902_softc *sc, const uint8_t *data,
 		goto drop;
 	}
 	hdr_trans = (rxd2 & MT7902_RXD2_HDR_TRANS) != 0;
+	/*
+	 * Match mt7921_mac_fill_rx(): a translated frame with RXD1.CM set
+	 * has invalid crypto/header metadata and must not enter the normal
+	 * receive path, even when the Group 4 tuple is present.
+	 */
+	if (hdr_trans && (rxd1 & MT7902_RXD1_CM) != 0) {
+		drop_reason = MT7902_RX_DROP_HDR_TRANS;
+		goto drop;
+	}
 	if (hdr_trans && (rxd1 & MT7902_RXD1_GROUP_4) == 0) {
 		drop_reason = MT7902_RX_DROP_GROUP_TRUNCATED;
 		goto drop;
