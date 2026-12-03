@@ -715,6 +715,7 @@ mt7902_mac_set_timing(struct mt7902_softc *sc,
 	const uint32_t ifs_rifs = 2U;
 	const uint32_t cfend_rate_default = 0x49U; /* OFDM 24 Mbps */
 	const uint32_t cfend_rate_11b = 0x03U; /* 11b long preamble, 11 Mbps */
+	struct ieee80211com *ic;
 	uint32_t arb, slot_time, sifs, timing, cfend_rate;
 
 	if (sc == NULL || c == NULL)
@@ -728,7 +729,8 @@ mt7902_mac_set_timing(struct mt7902_softc *sc,
 	mt7902_write(sc, arb_scr, arb | arb_disable);
 	DELAY(1);
 
-	slot_time = IEEE80211_GET_SLOTTIME(&sc->ic);
+	ic = &sc->ic;
+	slot_time = IEEE80211_GET_SLOTTIME(ic);
 	sifs = IEEE80211_IS_CHAN_2GHZ(c) ? 10U : 16U;
 	timing = ifs_eifs | (ifs_rifs << 10) | (sifs << 16) |
 	    (slot_time << 24);
