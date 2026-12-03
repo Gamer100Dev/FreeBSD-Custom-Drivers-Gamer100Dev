@@ -694,7 +694,7 @@ int
 mt7902_set_channel(struct mt7902_softc *sc, struct ieee80211_channel *c)
 {
 	struct mt7902_chan_info req;
-	bool monitor_active;
+	bool scanning, linked, monitor_active;
 	int error, sniffer_error;
 
 	if (sc == NULL || c == NULL || !sc->hw_started)
@@ -712,14 +712,20 @@ mt7902_set_channel(struct mt7902_softc *sc, struct ieee80211_channel *c)
 	error = mt7902_mcu_send_cmd(sc, MT7902_MCU_EXT_CMD(0x08), &req,
 	    sizeof(req), true);
 	mtx_lock(&sc->mtx);
+	scanning = sc->scan_active;
+	linked = sc->station_linked != 0;
 	monitor_active = sc->monitor_active;
 	mtx_unlock(&sc->mtx);
-	/* Sniffer mode belongs to a monitor VAP, never to a station scan. */
-	if (error == 0 && monitor_active) {
+	/*
+	 * The MT7902 station scan path previously depended on firmware sniffer
+	 * channel configuration to deliver other-BSS management frames. Keep
+	 * that path for unassociated scans, while also supporting monitor VAPs.
+	 */
+	if (error == 0 && ((scanning && !linked) || monitor_active)) {
 		sniffer_error = mt7902_mcu_config_sniffer(sc, c);
 		if (sniffer_error != 0)
 			device_printf(sc->dev,
-			    "monitor sniffer channel config failed ch=%u: %d\n",
+			    "scan/monitor sniffer channel config failed ch=%u: %d\n",
 			    c->ic_ieee, sniffer_error);
 	}
 	return (error);
@@ -925,11 +931,16 @@ mt7902_scan_start(struct ieee80211com *ic)
 			    "scan-start RX filter refresh failed: %d\n",
 			    filter_error);
 	}
-	if (sc->hw_started && monitor_active) {
+	if (sc->hw_started && (!linked || monitor_active)) {
+		/*
+		 * Keep firmware sniffer mode active during unassociated station
+		 * scans: this is required by the working pre-695c8c1 scan path on
+		 * this MT7902 port, even though the VAP itself is not monitor mode.
+		 */
 		sniffer_error = mt7902_mcu_set_sniffer(sc, true);
 		if (sniffer_error != 0)
 			device_printf(sc->dev,
-			    "scan-start monitor sniffer enable failed: %d\n",
+			    "scan-start firmware sniffer enable failed: %d\n",
 			    sniffer_error);
 	}
 	/* Drain pre-scan hardware counters before the first channel dwell. */
@@ -972,10 +983,11 @@ mt7902_scan_end(struct ieee80211com *ic)
 	uint8_t rx_filter_bit_op, chan_last_request, chan_last_band;
 	int rx_filter_error, rx_filter_bitmap_error, rx_debug, chan_last_result;
 	bool chan_last_scan;
-	bool monitor_active;
+	bool linked, monitor_active;
 	int rx_head, rx_tail, rx_queued, i;
 
 	mtx_lock(&sc->mtx);
+	linked = sc->station_linked != 0;
 	monitor_active = sc->monitor_active;
 	sc->scan_active = false;
 	rx = sc->rx_data_count;
@@ -1074,6 +1086,15 @@ mt7902_scan_end(struct ieee80211com *ic)
 		if (sniffer_error != 0)
 			device_printf(sc->dev,
 			    "scan-end monitor sniffer rearm failed: %d\n", sniffer_error);
+	} else if (sc->hw_started && !linked) {
+		/* Restore normal station filtering after an unassociated scan. */
+		int sniffer_error;
+
+		sniffer_error = mt7902_mcu_set_sniffer(sc, false);
+		if (sniffer_error != 0)
+			device_printf(sc->dev,
+			    "scan-end firmware sniffer disable failed: %d\n",
+			    sniffer_error);
 	}
 	mt7902_rx_mib_sample(sc, "scan-end", mib_channel, mib_band);
 	data_hw_idx = mt7902_read(sc, sc->rx_data.reg_base + 0x0c);
