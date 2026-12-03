@@ -747,6 +747,32 @@ mt7902_mac_set_timing(struct mt7902_softc *sc,
 }
 
 /*
+ * Match mt792x_mac_reset_counters() at channel boundaries. These reads drain
+ * read-to-clear TX aggregation/airtime counters; the RMAC RX-time clear bit
+ * resets the elapsed-time accumulators. The native driver samples its RX MIB
+ * counters before changing channels and does not maintain Linux survey stats.
+ */
+static void
+mt7902_mac_reset_counters(struct mt7902_softc *sc)
+{
+	uint32_t value;
+	unsigned int i;
+
+	for (i = 0; i < 4; i++) {
+		(void)mt7902_read(sc, 0x820ed7dc + (i << 2)); /* TX_AGG_CNT */
+		(void)mt7902_read(sc, 0x820ed7ec + (i << 2)); /* TX_AGG_CNT2 */
+	}
+	(void)mt7902_read(sc, 0x820ed02c); /* MIB_SDR9 */
+	(void)mt7902_read(sc, 0x820ed054); /* MIB_SDR36 */
+	(void)mt7902_read(sc, 0x820ed058); /* MIB_SDR37 */
+
+	value = mt7902_read(sc, 0x820e53c4); /* RMAC_MIB_TIME0 */
+	mt7902_write(sc, 0x820e53c4, value | (1U << 31));
+	value = mt7902_read(sc, 0x820e5380); /* RMAC_MIB_AIRTIME0 */
+	mt7902_write(sc, 0x820e5380, value | (1U << 31));
+}
+
+/*
  * net80211 calls ic_updateslot when association state changes the radio's
  * short-slot setting. Keep the hardware IFS/CF-END timing synchronized with
  * that change instead of waiting for the next channel switch.
@@ -785,8 +811,10 @@ mt7902_set_channel(struct mt7902_softc *sc, struct ieee80211_channel *c)
 	 */
 	error = mt7902_mcu_send_cmd(sc, MT7902_MCU_EXT_CMD(0x08), &req,
 	    sizeof(req), true);
-	if (error == 0)
+	if (error == 0) {
 		mt7902_mac_set_timing(sc, c);
+		mt7902_mac_reset_counters(sc);
+	}
 	mtx_lock(&sc->mtx);
 	scanning = sc->scan_active;
 	linked = sc->station_linked != 0;
