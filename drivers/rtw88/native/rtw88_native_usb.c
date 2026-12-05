@@ -15,7 +15,7 @@
 #include <dev/usb/usbdi.h>
 
 #include "if_rtw88_native.h"
-
+#include "rtw88_native_rx_record.h"
 
 /*
  * Convert one verified non-C2H aggregate record into a net80211-owned mbuf.
@@ -26,8 +26,7 @@
  */
 static void
 rtw88_native_rx_enqueue(struct rtw88_native_softc *sc, const uint8_t *desc,
-    const uint8_t *frame, size_t packet_length, size_t driver_info,
-    size_t shift, uint32_t w0)
+    const struct rtw88_rx_record *r)
 {
 	static const uint8_t legacy_rates[] = {
 		2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108
@@ -40,9 +39,9 @@ rtw88_native_rx_enqueue(struct rtw88_native_softc *sc, const uint8_t *desc,
 	struct ieee80211_rx_stats rxs;
 	struct ieee80211_frame *wh;
 	struct mbuf *m;
-	uint32_t w3, w4, w5, phy0, phy1, phy3, enc_type;
+	uint32_t w4, w5, phy0, phy1, phy3, enc_type, w0 = r->w0;
 	uint8_t rate, page, raw_a, raw_b, rxsc, fc0, fc1;
-	size_t hdrlen;
+	size_t hdrlen, packet_length = r->payload_len;
 	int power_a, power_b, signal_dbm, channel;
 	int phy_valid;
 
@@ -57,29 +56,14 @@ rtw88_native_rx_enqueue(struct rtw88_native_softc *sc, const uint8_t *desc,
 	    RTW88_NATIVE_RX_DESC_W0_ICVERR)) != 0 ||
 	    packet_length < RTW88_NATIVE_RX_FCS_LEN +
 	    sizeof(struct ieee80211_frame) ||
-	    packet_length > RTW88_NATIVE_RX_MAX_FRAME ||
-	    (driver_info != 0 &&
-	    driver_info != RTW88_NATIVE_RX_PHY_STATUS_SIZE)) {
+	    packet_length > RTW88_NATIVE_RX_MAX_FRAME) {
 		sc->rx_input_drop_count++;
 		return;
 	}
 
-	memcpy(&w3, desc + 12, sizeof(w3));
 	memcpy(&w4, desc + 16, sizeof(w4));
 	memcpy(&w5, desc + 20, sizeof(w5));
-	rate = (uint8_t)(le32toh(w3) & 0x7f);
-	if (rate >= RTW88_NATIVE_RX_RATE_MAX) {
-		sc->rx_bad_rate_count++;
-		sc->rx_input_drop_count++;
-		return;
-	}
-
-	if ((w0 & RTW88_NATIVE_RX_DESC_W0_PHYST) != 0 &&
-	    driver_info != RTW88_NATIVE_RX_PHY_STATUS_SIZE) {
-		sc->rx_bad_drvinfo_count++;
-		sc->rx_input_drop_count++;
-		return;
-	}
+	rate = r->rate;
 
 	packet_length -= RTW88_NATIVE_RX_FCS_LEN;
 	m = m_get2((int)packet_length, M_NOWAIT, MT_DATA, M_PKTHDR);
@@ -89,7 +73,7 @@ rtw88_native_rx_enqueue(struct rtw88_native_softc *sc, const uint8_t *desc,
 	}
 	m->m_len = (int)packet_length;
 	m->m_pkthdr.len = (int)packet_length;
-	memcpy(mtod(m, void *), frame, packet_length);
+	memcpy(mtod(m, void *), desc + r->payload_offset, packet_length);
 
 	wh = mtod(m, struct ieee80211_frame *);
 	fc0 = wh->i_fc[0];
@@ -270,9 +254,8 @@ rtw88_native_rx_enqueue(struct rtw88_native_softc *sc, const uint8_t *desc,
 
 	phy_valid = 0;
 	signal_dbm = -120;
-	if ((w0 & RTW88_NATIVE_RX_DESC_W0_PHYST) != 0 &&
-	    driver_info == RTW88_NATIVE_RX_PHY_STATUS_SIZE) {
-		memcpy(&phy0, desc + RTW88_NATIVE_RX_DESC_SIZE + shift,
+	if ((w0 & RTW88_NATIVE_RX_DESC_W0_PHYST) != 0) {
+		memcpy(&phy0, desc + RTW88_NATIVE_RX_DESC_SIZE + r->shift,
 		    sizeof(phy0));
 		phy0 = le32toh(phy0);
 		page = (uint8_t)(phy0 & 0x0f);
@@ -288,9 +271,9 @@ rtw88_native_rx_enqueue(struct rtw88_native_softc *sc, const uint8_t *desc,
 			sc->rx_phy_page0_count++;
 			phy_valid = 1;
 		} else if (page == 1) {
-			memcpy(&phy1, desc + RTW88_NATIVE_RX_DESC_SIZE + shift + 4,
+			memcpy(&phy1, desc + RTW88_NATIVE_RX_DESC_SIZE + r->shift + 4,
 			    sizeof(phy1));
-			memcpy(&phy3, desc + RTW88_NATIVE_RX_DESC_SIZE + shift + 12,
+			memcpy(&phy3, desc + RTW88_NATIVE_RX_DESC_SIZE + r->shift + 12,
 			    sizeof(phy3));
 			phy1 = le32toh(phy1);
 			phy3 = le32toh(phy3);
@@ -348,7 +331,6 @@ rtw88_native_rx_enqueue(struct rtw88_native_softc *sc, const uint8_t *desc,
 		sc->rx_input_drop_count++;
 		return;
 	}
-	taskqueue_enqueue(taskqueue_thread, &sc->rx_task);
 }
 
 /*
@@ -360,107 +342,60 @@ static void
 rtw88_native_rx_parse_batch(struct rtw88_native_softc *sc,
     const uint8_t *buf, size_t length)
 {
-	uint32_t w0, w2, w3;
-	uint8_t rate;
-	size_t offset, remaining, driver_info, shift, packet_offset;
-	size_t packet_length, record_length, aligned_length, c2h_length;
+	struct rtw88_rx_record record;
+	enum rtw88_rx_kind kind;
 	const uint8_t *c2h;
+	size_t offset, c2h_length;
+	int queued;
 
-	offset = 0;
-	while (offset < length) {
-		remaining = length - offset;
-		if (remaining < RTW88_NATIVE_RX_DESC_SIZE) {
-			/* USB aggregation may end with a short pad fragment. */
-			if (remaining > 3)
+	mtx_assert(&sc->mtx, MA_OWNED);
+	queued = mbufq_len(&sc->rx_queue);
+	for (offset = 0; offset < length; offset += record.next) {
+		kind = rtw88_rx_record_decode(buf + offset, length - offset,
+		    &record);
+		if (record.next == 0) {
+			if (kind == RTW88_RX_TRUNCATED)
 				sc->rx_malformed_count++;
 			break;
 		}
-
-		/* Avoid unaligned loads from the USB DMA buffer. */
-		memcpy(&w0, buf + offset, sizeof(w0));
-		memcpy(&w2, buf + offset + 8, sizeof(w2));
-		memcpy(&w3, buf + offset + 12, sizeof(w3));
-		w0 = le32toh(w0);
-		w2 = le32toh(w2);
-		w3 = le32toh(w3);
-		if (w0 == 0 && w2 == 0)
+		switch (kind) {
+		case RTW88_RX_C2H:
+			c2h = buf + offset + record.payload_offset;
+			c2h_length = record.payload_len - RTW88_NATIVE_RX_C2H_HEADER_SIZE;
+			sc->rx_last_c2h_id = c2h[0];
+			sc->rx_last_c2h_seq = c2h[1];
+			sc->rx_last_c2h_len = MIN(c2h_length,
+			    sizeof(sc->rx_last_c2h_payload));
+			memcpy(sc->rx_last_c2h_payload,
+			    c2h + RTW88_NATIVE_RX_C2H_HEADER_SIZE, sc->rx_last_c2h_len);
+			bzero(sc->rx_last_c2h_payload + sc->rx_last_c2h_len,
+			    sizeof(sc->rx_last_c2h_payload) - sc->rx_last_c2h_len);
+			sc->rx_desc_count++;
+			sc->rx_c2h_count++;
 			break;
-
-		packet_length = w0 & RTW88_NATIVE_RX_DESC_W0_PKT_LEN;
-		driver_info = ((w0 & RTW88_NATIVE_RX_DESC_W0_DRVINFO) >> 16) * 8;
-		shift = (w0 & RTW88_NATIVE_RX_DESC_W0_SHIFT) >> 24;
-		packet_offset = RTW88_NATIVE_RX_DESC_SIZE + driver_info + shift;
-		if (packet_length == 0 || packet_offset > remaining ||
-		    packet_length > remaining - packet_offset) {
-			sc->rx_malformed_count++;
+		case RTW88_RX_FRAME:
+			sc->rx_desc_count++;
+			sc->rx_data_count++;
+			rtw88_native_rx_enqueue(sc, buf + offset, &record);
 			break;
-		}
-
-		rate = (uint8_t)(w3 & 0x7f);
-		if (rate >= RTW88_NATIVE_RX_RATE_MAX) {
+		case RTW88_RX_BAD_RATE:
 			sc->rx_bad_rate_count++;
 			sc->rx_malformed_count++;
 			break;
-		}
-		if ((driver_info != 0 &&
-		    driver_info != RTW88_NATIVE_RX_PHY_STATUS_SIZE) ||
-		    ((w0 & RTW88_NATIVE_RX_DESC_W0_PHYST) != 0 &&
-		    driver_info != RTW88_NATIVE_RX_PHY_STATUS_SIZE)) {
+		case RTW88_RX_BAD_DRVINFO:
 			sc->rx_bad_drvinfo_count++;
 			sc->rx_malformed_count++;
 			break;
-		}
-		if ((w2 & RTW88_NATIVE_RX_DESC_W2_C2H) == 0 &&
-		    packet_length <= RTW88_NATIVE_RX_FCS_LEN) {
+		case RTW88_RX_SHORT:
 			sc->rx_malformed_count++;
 			break;
-		}
-
-		sc->rx_desc_count++;
-		if (w2 & RTW88_NATIVE_RX_DESC_W2_C2H) {
-			if (packet_length < RTW88_NATIVE_RX_C2H_HEADER_SIZE) {
-				sc->rx_malformed_count++;
-			} else {
-				c2h = buf + offset + packet_offset;
-				c2h_length = packet_length -
-				    RTW88_NATIVE_RX_C2H_HEADER_SIZE;
-				sc->rx_last_c2h_id = c2h[0];
-				sc->rx_last_c2h_seq = c2h[1];
-				sc->rx_last_c2h_len = (int)MIN(c2h_length,
-				    (size_t)RTW88_NATIVE_RX_C2H_PAYLOAD_MAX);
-				if (sc->rx_last_c2h_len != 0)
-					memcpy(sc->rx_last_c2h_payload, c2h + 2,
-					    sc->rx_last_c2h_len);
-				if ((size_t)sc->rx_last_c2h_len <
-				    sizeof(sc->rx_last_c2h_payload))
-					bzero(sc->rx_last_c2h_payload +
-					    sc->rx_last_c2h_len,
-					    sizeof(sc->rx_last_c2h_payload) -
-					    sc->rx_last_c2h_len);
-				sc->rx_c2h_count++;
-			}
-		} else {
-			sc->rx_data_count++;
-			rtw88_native_rx_enqueue(sc, buf + offset,
-			    buf + offset + packet_offset, packet_length,
-			    driver_info, shift, w0);
-		}
-
-		record_length = packet_offset + packet_length;
-		if (record_length > SIZE_MAX - 7) {
-			sc->rx_malformed_count++;
+		default:
 			break;
 		}
-		aligned_length = (record_length + 7) & ~(size_t)7;
-		if (aligned_length > remaining) {
-			/* Last descriptor can end on the last byte without pad. */
-			if (record_length == remaining)
-				break;
-			sc->rx_malformed_count++;
-			break;
-		}
-		offset += aligned_length;
 	}
+	/* The worker takes this same mutex before removing any frames. */
+	if (mbufq_len(&sc->rx_queue) != queued)
+		taskqueue_enqueue(taskqueue_thread, &sc->rx_task);
 }
 
 static void
@@ -480,11 +415,9 @@ rtw88_native_rx_callback_common(struct usb_xfer *xfer, usb_error_t error,
 	switch (USB_GET_STATE(xfer)) {
 	case USB_ST_TRANSFERRED:
 		usbd_xfer_status(xfer, &actlen, NULL, NULL, NULL);
-		actlen = MIN(actlen, sizeof(sc->rx_last));
-		if (actlen != 0) {
-			memcpy(sc->rx_last, rx_buf, actlen);
+		actlen = MIN(actlen, RTW88_NATIVE_RX_BUFSIZE);
+		if (actlen != 0)
 			rtw88_native_rx_parse_batch(sc, rx_buf, actlen);
-		}
 		sc->rx_last_len = actlen;
 		sc->rx_count++;
 		sc->rx_error = USB_ERR_NORMAL_COMPLETION;
@@ -996,7 +929,6 @@ rtw88_native_usb_rx_start(struct rtw88_native_softc *sc)
 		}
 	}
 	bzero(sc->rx_buf, sizeof(sc->rx_buf));
-	bzero(sc->rx_last, sizeof(sc->rx_last));
 	sc->rx_last_len = 0;
 	sc->rx_count = 0;
 	sc->rx_submit_count = 0;
