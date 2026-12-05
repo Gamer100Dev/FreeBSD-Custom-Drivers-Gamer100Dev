@@ -53,6 +53,8 @@ mt7902_sysctl_init(struct mt7902_softc *sc)
 	    CTLFLAG_RD, &sc->tx_submit_count, 0, "TX descriptors submitted since scan start") == NULL ||
 	    SYSCTL_ADD_U64(ctx, SYSCTL_CHILDREN(tree), OID_AUTO, "tx_reclaimed",
 	    CTLFLAG_RD, &sc->tx_dma_done_count, 0, "TX descriptors reclaimed since scan start") == NULL ||
+	    SYSCTL_ADD_U64(ctx, SYSCTL_CHILDREN(tree), OID_AUTO, "rx_data_tx_free",
+	    CTLFLAG_RD, &sc->rx_data_tx_free, 0, "TX_FREE notifications received on the data ring since attach") == NULL ||
 	    SYSCTL_ADD_U64(ctx, SYSCTL_CHILDREN(tree), OID_AUTO, "tx_pending",
 	    CTLFLAG_RD, &sc->tx_pending_count, 0, "Packets awaiting firmware TX_FREE") == NULL)
 		return (ENOMEM);
@@ -304,9 +306,10 @@ mt7902_attach(device_t dev)
 		sc->tq = NULL;
 		goto fail;
 	}
+	/* Equal priority keeps repeated RX batches behind already queued work. */
 	TASK_INIT(&sc->irq_task, 0, mt7902_irq_task, sc);
-	TASK_INIT(&sc->event_task, 1, mt7902_event_task, sc);
-	TASK_INIT(&sc->rx_task, 2, mt7902_rx_task, sc);
+	TASK_INIT(&sc->event_task, 0, mt7902_event_task, sc);
+	TASK_INIT(&sc->rx_task, 0, mt7902_rx_task, sc);
 	TASK_INIT(&sc->tx_task, 3, mt7902_tx_task, sc);
 	sc->tx_tq = taskqueue_create_fast("mt7902_native_tx", M_WAITOK,
 	    taskqueue_thread_enqueue, &sc->tx_tq);

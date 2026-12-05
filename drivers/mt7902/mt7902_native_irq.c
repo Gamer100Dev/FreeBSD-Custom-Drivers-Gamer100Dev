@@ -671,6 +671,10 @@ drop:
 	    rxd4, offset, fc);
 }
 
+static bool mt7902_rx_tx_completion(struct mt7902_softc *,
+    const struct mt7902_ring *, uint8_t,
+    const uint8_t *, size_t);
+
 static void
 mt7902_rx_data_poll(struct mt7902_softc *sc)
 {
@@ -712,11 +716,18 @@ mt7902_rx_data_poll(struct mt7902_softc *sc)
 			    idx, control, (uintmax_t)dma_len, (uintmax_t)buf->len,
 			    ring->head, ring->tail,
 			    mt7902_read(sc, ring->reg_base + 0x0c));
-		if (dma_len == 0 || dma_len > buf->len)
+		if (dma_len < sizeof(uint32_t) || dma_len > buf->len)
 			mt7902_rx_drop(sc, MT7902_RX_DROP_INVALID_DMA, dma_len,
 			    0, 0, 0, 0, 0, 0, 0);
-		else
-			mt7902_rx_data_frame(sc, buf->vaddr, dma_len);
+		else {
+			uint8_t type;
+
+			type = le32dec(buf->vaddr) >> MT7902_RXD0_TYPE_SHIFT;
+
+			if (!mt7902_rx_tx_completion(sc, ring, type, buf->vaddr,
+			    dma_len))
+				mt7902_rx_data_frame(sc, buf->vaddr, dma_len);
+		}
 		error = mt7902_rx_rearm(ring, idx);
 		if (error != 0) {
 			device_printf(sc->dev,
@@ -952,6 +963,79 @@ mt7902_txs_rate_update(struct mt7902_softc *sc, uint16_t wcid,
 	ieee80211_free_node(ni);
 }
 
+/* Connac2 PCIe identifies TX completions by RXD0 on either RX ring. */
+static bool
+mt7902_rx_tx_completion(struct mt7902_softc *sc, const struct mt7902_ring *ring,
+    uint8_t pkt_type, const uint8_t *data, size_t dma_len)
+{
+	uint32_t txs0, txs2, txs3, txs5, txs6, txs7;
+	uint16_t txs_wcid, txs_fail_count, txs_retry_count;
+	uint8_t txs_pid, txs_status;
+	size_t offset;
+
+	switch (pkt_type) {
+	case MT7902_PKT_TYPE_TXS:
+		/*
+		 * TXS has a two-dword header followed by zero or more
+		 * eight-dword records. A 16-byte notification contains
+		 * no complete TXS record.
+		 */
+		for (offset = 8; offset + 32 <= dma_len; offset += 32) {
+			txs0 = le32dec(data + offset);
+			/* mt7921_mac_add_txs() handles TXS formats 0 and 1. */
+			if (((txs0 >> 23) & 0x3) > 1)
+				continue;
+			txs2 = le32dec(data + offset + 8);
+			txs3 = le32dec(data + offset + 12);
+			txs5 = le32dec(data + offset + 20);
+			txs6 = le32dec(data + offset + 24);
+			txs7 = le32dec(data + offset + 28);
+			txs_wcid = (txs2 >> 16) & 0x3ff;
+			txs_pid = (txs3 >> 24) & 0xff;
+			txs_status = (txs0 >> 16) & 0x7;
+			txs_fail_count = (txs6 >> 23) & 0x1ff;
+			txs_retry_count = (txs7 >> 23) & 0x1ff;
+			mtx_lock(&sc->mtx);
+			sc->rx_event_txs_records++;
+			if (txs_status != 0 || txs_fail_count != 0)
+				sc->rx_event_txs_failures++;
+			if (txs_status & (1U << 0))
+				sc->rx_event_txs_ack_timeouts++;
+			if (txs_status & (1U << 1))
+				sc->rx_event_txs_rts_timeouts++;
+			if (txs_status & (1U << 2))
+				sc->rx_event_txs_queue_timeouts++;
+			sc->rx_event_txs_retries += txs_retry_count;
+			sc->rx_event_txs_bytes += txs5 & 0x7fffff;
+			sc->rx_event_txs_last_wcid = txs_wcid;
+			sc->rx_event_txs_last_pid = txs_pid;
+			sc->rx_event_txs_last_status = txs_status;
+			sc->rx_event_txs_last_rate = txs0 & 0x3fff;
+			sc->rx_event_txs_last_fail_count = txs_fail_count;
+			sc->rx_event_txs_last_retry_count = txs_retry_count;
+			mtx_unlock(&sc->mtx);
+			mt7902_txs_rate_update(sc, txs_wcid, txs0,
+			    txs_fail_count, txs_retry_count,
+			    txs5 & 0x7fffffU);
+		}
+		mtx_lock(&sc->mtx);
+		sc->rx_event_txs_count++;
+		mtx_unlock(&sc->mtx);
+		return (true);
+
+	case MT7902_PKT_TYPE_TXRX_NOTIFY:
+		mtx_lock(&sc->mtx);
+		sc->rx_event_tx_free_count++;
+		if (ring == &sc->rx_data)
+			sc->rx_data_tx_free++;
+		mtx_unlock(&sc->mtx);
+		mt7902_rx_tx_free(sc, data, dma_len);
+		return (true);
+	default:
+		return (false);
+	}
+}
+
 /*
  * RX ring 0 is shared by MCU events and TX status notifications on MT7902.
  * Dispatch by RXD0 packet type just as mt7921_queue_rx_skb() does. In
@@ -967,10 +1051,8 @@ mt7902_rx_event_poll(struct mt7902_softc *sc)
 	struct mt7902_dma_buffer *buf;
 	uint8_t *data;
 	uint16_t mcu_len;
-	uint32_t control, rxd0, txs0, txs2, txs3, txs5, txs6, txs7;
-	uint16_t txs_wcid, txs_fail_count, txs_retry_count;
-	uint8_t txs_pid, txs_status;
-	size_t dma_len, event_len, offset;
+	uint32_t control, rxd0;
+	size_t dma_len, event_len;
 	int idx, count, error;
 	uint8_t seq, eid, pkt_type, pkt_flag;
 	bool log_short, log_unknown, scanning;
@@ -1035,64 +1117,9 @@ mt7902_rx_event_poll(struct mt7902_softc *sc)
 			    idx, control, (uintmax_t)dma_len, rxd0, pkt_type,
 			    pkt_flag, mt7902_read(sc, ring->reg_base + 0x0c));
 
+		if (mt7902_rx_tx_completion(sc, ring, pkt_type, data, dma_len))
+			goto rearm;
 		switch (pkt_type) {
-		case MT7902_PKT_TYPE_TXS:
-			/*
-			 * TXS has a two-dword header followed by zero or more
-			 * eight-dword records. A 16-byte descriptor contains only
-			 * the header; it is valid and simply has no complete TXS
-			 * record to consume.
-			 */
-			for (offset = 8; offset + 32 <= dma_len; offset += 32) {
-				txs0 = le32dec(data + offset);
-				/* mt7921_mac_add_txs() handles TXS formats 0 and 1. */
-				if (((txs0 >> 23) & 0x3) > 1)
-					continue;
-				txs2 = le32dec(data + offset + 8);
-				txs3 = le32dec(data + offset + 12);
-				txs5 = le32dec(data + offset + 20);
-				txs6 = le32dec(data + offset + 24);
-				txs7 = le32dec(data + offset + 28);
-				txs_wcid = (txs2 >> 16) & 0x3ff;
-				txs_pid = (txs3 >> 24) & 0xff;
-				txs_status = (txs0 >> 16) & 0x7;
-				txs_fail_count = (txs6 >> 23) & 0x1ff;
-				txs_retry_count = (txs7 >> 23) & 0x1ff;
-				mtx_lock(&sc->mtx);
-				sc->rx_event_txs_records++;
-				if (txs_status != 0 || txs_fail_count != 0)
-					sc->rx_event_txs_failures++;
-				if (txs_status & (1U << 0))
-					sc->rx_event_txs_ack_timeouts++;
-				if (txs_status & (1U << 1))
-					sc->rx_event_txs_rts_timeouts++;
-				if (txs_status & (1U << 2))
-					sc->rx_event_txs_queue_timeouts++;
-				sc->rx_event_txs_retries += txs_retry_count;
-				sc->rx_event_txs_bytes += txs5 & 0x7fffff;
-				sc->rx_event_txs_last_wcid = txs_wcid;
-				sc->rx_event_txs_last_pid = txs_pid;
-				sc->rx_event_txs_last_status = txs_status;
-				sc->rx_event_txs_last_rate = txs0 & 0x3fff;
-				sc->rx_event_txs_last_fail_count = txs_fail_count;
-				sc->rx_event_txs_last_retry_count = txs_retry_count;
-				mtx_unlock(&sc->mtx);
-				mt7902_txs_rate_update(sc, txs_wcid, txs0,
-				    txs_fail_count, txs_retry_count,
-				    txs5 & 0x7fffffU);
-			}
-			mtx_lock(&sc->mtx);
-			sc->rx_event_txs_count++;
-			mtx_unlock(&sc->mtx);
-			break;
-
-		case MT7902_PKT_TYPE_TXRX_NOTIFY:
-			mtx_lock(&sc->mtx);
-			sc->rx_event_tx_free_count++;
-			mtx_unlock(&sc->mtx);
-			mt7902_rx_tx_free(sc, data, dma_len);
-			break;
-
 		case MT7902_PKT_TYPE_NORMAL:
 		case MT7902_PKT_TYPE_NORMAL_MCU:
 			mt7902_rx_data_frame(sc, data, dma_len);

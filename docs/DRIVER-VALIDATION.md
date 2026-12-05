@@ -198,12 +198,11 @@ or gamepad input to consume events.
 ## Kernel regression without a radio
 
 In a disposable FreeBSD amd64 VM, build the test copy of the MT7902 driver
-with `EXPORT_SYMS=mt7902_tx_reclaim` so the test module can call the driver's
-actual reclaim function. Compile both against the same source revision and
+with the exports below so the test can invoke the reclaim and receive workers. Compile both against the same source revision and
 kernel headers. From a fresh checkout, as a normal user:
 
 ```sh
-make -C drivers/mt7902 EXPORT_SYMS=mt7902_tx_reclaim
+make -C drivers/mt7902 EXPORT_SYMS='mt7902_tx_reclaim mt7902_rx_task mt7902_event_task'
 make -C tests/mt7902_reclaim
 ```
 
@@ -212,15 +211,19 @@ With the regular driver unloaded in the test VM, use the generated modules:
 ```sh
 sudo kldload "$(make -C drivers/mt7902 -V .OBJDIR)/if_mt7902_native.ko"
 sudo kldload "$(make -C tests/mt7902_reclaim -V .OBJDIR)/mt7902_reclaim_test.ko"
-dmesg | grep 'mt7902 reclaim test' | tail -1
+dmesg | grep -E 'mt7902 (reclaim test|.*ring TX_FREE test)' | tail -3
 sudo kldunload mt7902_reclaim_test
 sudo kldunload if_mt7902_native
 ```
 
 The test allocates a real coherent descriptor ring through busdma. It marks
 three batches of 2,047 descriptors complete and checks queue progress across
-two ring wraps. It exercises descriptor accounting independently of PCIe
-hardware timing and firmware TX_FREE delivery.
+two ring wraps. It also injects a TX_FREE for a mapped payload into each RX
+ring and checks that the worker releases the payload and its token. A second
+descriptor verifies that both workers also consume TX status records. On hardware,
+`dev.mt7902_native.0.rx_data_tx_free` counts notifications arriving on the
+data ring since attach. A zero value is expected if firmware sends them all on
+the event ring.
 
 
 ## Recorded results
