@@ -24,6 +24,8 @@
 #include <net80211/ieee80211_var.h>
 #include <net80211/ieee80211_proto.h>
 #include <net80211/ieee80211_ht.h>
+#include <net80211/ieee80211_action.h>
+#include <net80211/ieee80211_vht.h>
 #include <net80211/ieee80211_phy.h>
 
 #define MT7902_TX_BATCH_SIZE	8
@@ -62,8 +64,6 @@
 #define MT7902_PHY_TYPE_OFDM		(1U << 3)
 #define MT7902_PHY_TYPE_HT		(1U << 4)
 #define MT7902_PHY_TYPE_VHT		(1U << 5)
-#define MT7902_VHT_OPMODE_BW_20_40	0
-#define MT7902_VHT_OPMODE_BW_80		1
 #define MT7902_VHT_OPMODE_RX_NSS_SHIFT	4
 #define MT7902_BSS_PHY_A		(1U << 0)
 #define MT7902_BSS_PHY_B		(1U << 1)
@@ -1296,6 +1296,99 @@ mt7902_scan_end(struct ieee80211com *ic)
 	}
 }
 
+/*
+ * STA_REC_STATE uses the station bandwidth encoding (20/40/80 = 0/1/2).
+ * The VHT Operation IE has a different encoding. net80211 keeps the HT
+ * width restriction in ni_chw even on VHT80, and combines it with the
+ * negotiated BSS and peer channels in ieee80211_vht_check_tx_bw().
+ */
+uint8_t
+mt7902_peer_opmode(const struct ieee80211_node *ni)
+{
+	unsigned int streams;
+	uint8_t width;
+
+	width = 0;
+	if (ni->ni_chan != NULL && ni->ni_vap->iv_bss != NULL &&
+	    ni->ni_vap->iv_bss->ni_chan != NULL) {
+		if (ieee80211_vht_check_tx_bw(ni, NET80211_STA_RX_BW_80))
+			width = 2;
+		else if (ieee80211_vht_check_tx_bw(ni, NET80211_STA_RX_BW_40))
+			width = 1;
+	}
+
+	/* ni_vht_tx_map intersects our TX map with the peer's RX map. */
+	for (streams = 0; streams < MT7902_VHT_MAX_NSS; streams++) {
+		if (((ni->ni_vht_tx_map >> (2 * streams)) & 3) ==
+		    MT7902_VHT_MCS_NONE)
+			break;
+	}
+	return (width | ((MAX(1U, streams) - 1) <<
+	    MT7902_VHT_OPMODE_RX_NSS_SHIFT));
+}
+
+/* net80211 serializes this task with association state transitions. */
+static void
+mt7902_update_chw(struct ieee80211com *ic)
+{
+	struct mt7902_softc *sc = ic->ic_softc;
+	struct ieee80211_node *ni;
+	struct {
+		struct mt7902_sta_req_hdr hdr;
+		struct mt7902_sta_rec_state state;
+	} __packed req = { 0 };
+	int error, last;
+
+	mtx_lock(&sc->mtx);
+	ni = sc->station_node;
+	if (ni == NULL || sc->station_vht_opmode < 0 || sc->irq_quiescing ||
+	    sc->dying || !sc->hw_started) {
+		mtx_unlock(&sc->mtx);
+		return;
+	}
+	ni = ieee80211_ref_node(ni);
+	last = sc->station_vht_opmode;
+	mtx_unlock(&sc->mtx);
+
+	req.state.vht_opmode = mt7902_peer_opmode(ni);
+	if (req.state.vht_opmode != last) {
+		req.hdr.bss_idx = MT7902_BSS_IDX;
+		req.hdr.wlan_idx_lo = MT7902_PEER_WCID;
+		req.hdr.tlv_num = htole16(1);
+		req.hdr.is_tlv_append = 1;
+		req.state.tag = htole16(MT7902_STA_REC_STATE);
+		req.state.len = htole16(sizeof(req.state));
+		req.state.state = MT7902_STA_STATE_ASSOC;
+		error = mt7902_mcu_send_response(sc,
+		    MT7902_MCU_UNI_CMD(MT7902_MCU_UNI_STA_REC_UPDATE),
+		    &req, sizeof(req), NULL, &(size_t){0});
+		if (error == 0) {
+			mtx_lock(&sc->mtx);
+			if (ni == sc->station_node)
+				sc->station_vht_opmode = req.state.vht_opmode;
+			mtx_unlock(&sc->mtx);
+		} else
+			device_printf(sc->dev, "peer bandwidth update failed: %d\n",
+			    error);
+	}
+	ieee80211_free_node(ni);
+}
+
+static int
+mt7902_recv_action(struct ieee80211_node *ni, const struct ieee80211_frame *wh,
+    const uint8_t *frm, const uint8_t *efrm)
+{
+	enum net80211_sta_rx_bw previous = ni->ni_chw;
+	int error;
+
+	error = ieee80211_recv_action(ni, wh, frm, efrm);
+	/* The HT width action changes ni_chw without notifying the driver. */
+	if (error == 0 && ni->ni_chw != previous &&
+	    (ni->ni_flags & IEEE80211_NODE_VHT) != 0)
+		ieee80211_runtask(ni->ni_ic, &ni->ni_ic->ic_chw_task);
+	return (error);
+}
+
 static int
 mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	bool linked)
@@ -1331,8 +1424,7 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	bool band2, rate_basic, qos, peer_ht, peer_vht, was_linked;
 	struct ieee80211_channel *chan;
 	int i, j, error, first_error;
-	uint16_t vht_rx_map, vht_tx_map;
-	uint8_t peer_rx_nss, mcs;
+	uint8_t mcs;
 
 	was_linked = mvp->linked;
 	peer_channel = 0;
@@ -1467,6 +1559,7 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		sc->station_linked = 0;
 		sc->station_aid = 0;
 		sc->station_basic_rate = 0;
+		sc->station_vht_opmode = -1;
 		mtx_unlock(&sc->mtx);
 		if (old_ni != NULL)
 			ieee80211_free_node(old_ni);
@@ -1611,42 +1704,20 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		ht.ht_cap = htole16(ni->ni_htcap);
 	}
 	bzero(&vht, sizeof(vht));
-	vht_rx_map = vht_tx_map = 0xffff;
-	peer_rx_nss = 1;
 	if (peer_vht) {
 		vht.tag = htole16(MT7902_STA_REC_VHT);
 		vht.len = htole16(sizeof(vht));
 		vht.vht_cap = htole32(ni->ni_vhtcap);
-		vht_rx_map = ni->ni_vht_mcsinfo.rx_mcs_map;
-		vht_tx_map = ni->ni_vht_mcsinfo.tx_mcs_map;
-		vht.vht_rx_mcs_map = htole16(vht_rx_map);
-		vht.vht_tx_mcs_map = htole16(vht_tx_map);
-		peer_rx_nss = 0;
-		/* The peer's RX map describes how many streams it can receive. */
-		for (i = 0; i < MT7902_VHT_MAX_NSS; i++) {
-			if (((vht_rx_map >> (2 * i)) & 0x3) ==
-			    MT7902_VHT_MCS_NONE)
-				break;
-			peer_rx_nss++;
-		}
-		if (peer_rx_nss == 0)
-			peer_rx_nss = 1;
+		vht.vht_rx_mcs_map = htole16(ni->ni_vht_mcsinfo.rx_mcs_map);
+		vht.vht_tx_mcs_map = htole16(ni->ni_vht_mcsinfo.tx_mcs_map);
 	}
 
 	bzero(&state, sizeof(state));
 	state.tag = htole16(MT7902_STA_REC_STATE);
 	state.len = htole16(sizeof(state));
 	state.state = MT7902_STA_STATE_ASSOC;
-	if (peer_vht) {
-		uint8_t vht_width;
-
-		/* VHT operating mode encodes 20/40 as 0 and 80 MHz as 1. */
-		vht_width = ni->ni_chw == NET80211_STA_RX_BW_80 ?
-		    MT7902_VHT_OPMODE_BW_80 : MT7902_VHT_OPMODE_BW_20_40;
-		state.vht_opmode = vht_width |
-		    ((uint8_t)(MIN(peer_rx_nss, MT7902_VHT_MAX_NSS) - 1) <<
-		    MT7902_VHT_OPMODE_RX_NSS_SHIFT);
-	}
+	if (peer_vht)
+		state.vht_opmode = mt7902_peer_opmode(ni);
 
 	/*
 	 * Connac2 requires a WTBL record alongside STA_REC. Include negotiated
@@ -1784,6 +1855,7 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		sc->station_node = ieee80211_ref_node(ni);
 		sc->station_linked = 1;
 		sc->station_aid = aid;
+		sc->station_vht_opmode = peer_vht ? state.vht_opmode : -1;
 		mtx_unlock(&sc->mtx);
 		if (old_ni != NULL)
 			ieee80211_free_node(old_ni);
@@ -1847,6 +1919,10 @@ mt7902_vap_create(struct ieee80211com *ic, const char name[IFNAMSIZ],
 	    flags | IEEE80211_CLONE_NOBEACONS, bssid) != 0) {
 		free(mvp, M_80211_VAP);
 		return (NULL);
+	}
+	if (opmode == IEEE80211_M_STA && (vap->iv_htcaps & IEEE80211_HTC_HT)) {
+		vap->iv_ampdu_rxmax = IEEE80211_HTCAP_MAXRXAMPDU_64K;
+		vap->iv_ampdu_limit = IEEE80211_HTCAP_MAXRXAMPDU_64K;
 	}
 	mvp->newstate = vap->iv_newstate;
 	vap->iv_newstate = mt7902_vap_newstate;
@@ -1954,7 +2030,8 @@ mt7902_vap_delete(struct ieee80211vap *vap)
 /*
  * Program the four EDCA access categories using the Connac2 CE command.
  * FreeBSD stores CWmin/CWmax as log2 exponents; firmware expects the actual
- * contention-window values (2^ECW - 1). Firmware ACI order is BK, BE, VI, VO.
+ * contention-window values (2^ECW - 1). The EDCA table uses WME ACI
+ * order (BE, BK, VI, VO); the data descriptor uses LMAC queue order.
  */
 static int
 mt7902_wme_update(struct ieee80211com *ic)
@@ -1991,7 +2068,7 @@ mt7902_wme_update(struct ieee80211com *ic)
 	req.wmm_idx = 0;
 	for (ac = 0; ac < WME_NUM_AC; ac++) {
 		wmep = &chp.cap_wmeParams[ac];
-		e = &req.edca[mt7902_lmac_ac(ac)];
+		e = &req.edca[ac];
 		cw_min = (1U << MIN(wmep->wmep_logcwmin, 15)) - 1;
 		cw_max = (1U << MIN(wmep->wmep_logcwmax, 15)) - 1;
 		e->cw_min = htole16((uint16_t)cw_min);
@@ -3026,7 +3103,9 @@ mt7902_net80211_attach(struct mt7902_softc *sc)
 		uint16_t mcs_map;
 
 		ic->ic_flags_ext |= IEEE80211_FEXT_VHT;
-		ic->ic_vht_cap.vht_cap_info = IEEE80211_VHTCAP_SHORT_GI_80;
+		ic->ic_vht_cap.vht_cap_info = IEEE80211_VHTCAP_SHORT_GI_80 |
+		    _IEEE80211_SHIFTMASK(IEEE80211_HTCAP_MAXRXAMPDU_64K,
+		    IEEE80211_VHTCAP_MAX_A_MPDU_LENGTH_EXPONENT_MASK);
 		if (sc->nic_caps.phy.rx_ldpc)
 			ic->ic_vht_cap.vht_cap_info |= IEEE80211_VHTCAP_RXLDPC;
 		if (sc->nic_caps.phy.tx_stbc)
@@ -3063,6 +3142,8 @@ mt7902_net80211_attach(struct mt7902_softc *sc)
 	ic->ic_parent = mt7902_parent;
 	ic->ic_set_channel = mt7902_set_channel_cb;
 	ic->ic_updateslot = mt7902_update_slot;
+	ic->ic_update_chw = mt7902_update_chw;
+	ic->ic_recv_action = mt7902_recv_action;
 	ic->ic_scan_start = mt7902_scan_start;
 	ic->ic_scan_end = mt7902_scan_end;
 	ic->ic_raw_xmit = mt7902_raw_xmit;

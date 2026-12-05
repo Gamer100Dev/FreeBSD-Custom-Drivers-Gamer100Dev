@@ -49,6 +49,10 @@ mt7902_sysctl_init(struct mt7902_softc *sc)
 	    CTLFLAG_RW | CTLFLAG_MPSAFE, &sc->rx_debug, 0,
 	    "MT7902 RX diagnostics: 0=off, 1=frames/drops, 2=RX descriptors, 3=interrupts") == NULL)
 		return (ENOMEM);
+	if (SYSCTL_ADD_INT(ctx, SYSCTL_CHILDREN(tree), OID_AUTO, "vht_opmode",
+	    CTLFLAG_RD, &sc->station_vht_opmode, 0,
+	    "Firmware peer operating mode: low bits 0/1/2 = 20/40/80 MHz, bits 4-6 = NSS minus one, -1 = no VHT association") == NULL)
+		return (ENOMEM);
 	if (SYSCTL_ADD_U64(ctx, SYSCTL_CHILDREN(tree), OID_AUTO, "tx_submitted",
 	    CTLFLAG_RD, &sc->tx_submit_count, 0, "TX descriptors submitted since scan start") == NULL ||
 	    SYSCTL_ADD_U64(ctx, SYSCTL_CHILDREN(tree), OID_AUTO, "tx_reclaimed",
@@ -263,6 +267,7 @@ mt7902_attach(device_t dev)
 	sc->dev = dev;
 	/* Keep packet-level logging disabled on the normal traffic path. */
 	sc->rx_debug = 0;
+	sc->station_vht_opmode = -1;
 	mtx_init(&sc->mtx, device_get_nameunit(dev), MTX_NETWORK_LOCK,
 	    MTX_DEF);
 	mtx_init(&sc->reg_mtx, "mt7902 register remap", NULL, MTX_DEF);

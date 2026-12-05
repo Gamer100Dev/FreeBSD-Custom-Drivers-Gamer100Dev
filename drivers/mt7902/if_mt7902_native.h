@@ -462,6 +462,7 @@ struct mt7902_softc {
 	int			station_linked;
 	uint16_t		station_aid;
 	uint16_t		station_basic_rate;
+	int			station_vht_opmode;
 	uint8_t		macaddr[IEEE80211_ADDR_LEN];
 	struct mt7902_nic_caps nic_caps;
 	uint8_t		current_channel;
@@ -509,6 +510,7 @@ int mt7902_mac_wtbl_update(struct mt7902_softc *, unsigned int, uint32_t);
 void mt7902_irq_task(void *, int);
 void mt7902_event_task(void *, int);
 void mt7902_rx_task(void *, int);
+uint8_t mt7902_peer_opmode(const struct ieee80211_node *);
 int mt7902_net80211_attach(struct mt7902_softc *);
 void mt7902_net80211_detach(struct mt7902_softc *);
 int mt7902_sysctl_init(struct mt7902_softc *);

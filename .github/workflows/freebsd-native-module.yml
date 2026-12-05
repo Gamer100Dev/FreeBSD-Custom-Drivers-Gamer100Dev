@@ -20,6 +20,7 @@ on:
       - "tests/ps3joy_hid_test.c"
       - "tests/rtw88_rx_record_test.c"
       - "tests/mt7902_reclaim/**"
+      - "tests/mt7902_opmode/**"
       - "tests/mt7902_shutdown/**"
       - "upstream/**"
       - ".gitignore"
@@ -43,6 +44,7 @@ on:
       - "tests/ps3joy_hid_test.c"
       - "tests/rtw88_rx_record_test.c"
       - "tests/mt7902_reclaim/**"
+      - "tests/mt7902_opmode/**"
       - "tests/mt7902_shutdown/**"
       - "upstream/**"
       - ".gitignore"
@@ -99,15 +101,18 @@ jobs:
             /tmp/rtw88_rx_record_test
             cc -Wall -Wextra -Werror tests/ps3joy_hid_test.c -lusbhid -o /tmp/ps3joy_hid_test
             /tmp/ps3joy_hid_test
-            make -C drivers/mt7902 EXPORT_SYMS='mt7902_tx_reclaim mt7902_rx_task mt7902_event_task mt7902_mcu_send_cmd mt7902_quiesce_locked'
+            make -C drivers/mt7902 EXPORT_SYMS='mt7902_tx_reclaim mt7902_rx_task mt7902_event_task mt7902_mcu_send_cmd mt7902_quiesce_locked mt7902_peer_opmode'
             make -C tests/wifi_txq
             kldload "$(make -C tests/wifi_txq -V .OBJDIR)/wifi_txq_test.ko"
             kldunload wifi_txq_test
             make -C tests/mt7902_shutdown
             make -C tests/mt7902_reclaim
+            make -C tests/mt7902_opmode
             kldload "$(make -C drivers/mt7902 -V .OBJDIR)/if_mt7902_native.ko"
             kldload "$(make -C tests/mt7902_reclaim -V .OBJDIR)/mt7902_reclaim_test.ko"
             kldunload mt7902_reclaim_test
+            kldload "$(make -C tests/mt7902_opmode -V .OBJDIR)/mt7902_opmode_test.ko"
+            kldunload mt7902_opmode_test
             kldload "$(make -C tests/mt7902_shutdown -V .OBJDIR)/mt7902_shutdown_test.ko"
             kldunload mt7902_shutdown_test
             kldunload if_mt7902_native

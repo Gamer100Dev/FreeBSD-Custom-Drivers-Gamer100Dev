@@ -23,6 +23,22 @@ cleanup and token completion in morrownr/mt76, revision
 the association. A real leave uses the cached peer and clears local state even
 when a firmware teardown command fails.
 
+### MT7902 association parameters
+
+On an associated station, `sysctl dev.mt7902_native.0.vht_opmode` reports the
+last VHT operating-mode byte acknowledged by firmware. Values 0, 1 and 2
+mean 20, 40 and 80 MHz for one spatial stream. For two streams the values
+are 16, 17 and 18. A value of -1 indicates no VHT association. These values
+describe the peer record. Individual frame rates can vary.
+
+In a FreeBSD 15.1 VM with a simulated two-stream VHT80 peer, the original
+association path submitted 16 and the updated path submitted 18. With distinct
+test AIFS values of 3 for best effort and 7 for background, the old firmware
+command placed them in slots 1 and 0 respectively. The updated command placed
+them in slots 0 and 1. HT and VHT aggregate-length exponents changed from 0
+(8,191 bytes) to 3 (65,535 bytes). The VM captured commands at the firmware
+interface. Use the wired-peer throughput test below for over-the-air results.
+
 ## Native RTL8822BU
 
 The native RTL8822BU has USB transfers and a different failure path. The old
