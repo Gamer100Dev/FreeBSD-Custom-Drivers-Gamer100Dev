@@ -42,6 +42,38 @@ to the native module for `0bda:b812`. USB completion still does not establish
 over-the-air acknowledgement. The native radio still advertises 20-MHz legacy
 rates. HT/VHT aggregation and broader chipset support remain open work.
 
+## Measuring queue service and throughput
+
+Both native drivers expose the number of frames removed from each host queue
+as `tx_dequeued_bk`, `tx_dequeued_be`, `tx_dequeued_vi` and `tx_dequeued_vo`.
+The counts track software service. Over-the-air retransmissions, acknowledgements
+and channel airtime require separate measurements. With all four queues backlogged
+the host schedules four voice, three video, two best-effort and one background
+frame per ten selections. Unused service slots pass immediately to active queues.
+
+Use the same WME-enabled AP, band, channel width and wired LAN peer for each
+build. Test each adapter separately. On the peer start `iperf3 -s`. With
+`peer` set to its IP address, run these from FreeBSD:
+
+```sh
+sysctl -a | grep 'tx_dequeued_'
+iperf3 -c "$peer" -t 60
+iperf3 -c "$peer" -R -t 60
+iperf3 -c "$peer" -S 0x20 -t 90 &
+bulk=$!
+ping -c 60 "$peer"
+wait "$bulk"
+sysctl -a | grep 'tx_dequeued_'
+```
+
+Record uplink and downlink throughput, loaded ping latency and loss. Repeat
+three times before and after the change. The marked uplink uses IP precedence
+1 (background) on a QoS association. AP admission policy can downgrade a class.
+Use the counters to check which classes actually changed. Native RTL8822BU now
+negotiates WME and applies the AP's contention parameters and slot time. Its
+supported data modes remain legacy 20 MHz. Enabling HT/VHT rates additionally
+requires peer capabilities, firmware rate masks and aggregation support.
+
 ## Build and switch an existing installation
 
 Build on the target with the source tree for its kernel. The source bundle

@@ -8,6 +8,8 @@ on:
       - "tools/build-native-module.sh"
       - "sys/dev/rtw88_native/**"
       - "drivers/rtw88/native/**"
+      - "drivers/common/**"
+      - "tests/wifi_txq/**"
       - "sys/dev/mt76/mt7902/**"
       - "drivers/mt7902/**"
       - "drivers/ps3joy/**"
@@ -28,6 +30,8 @@ on:
       - "tools/build-native-module.sh"
       - "sys/dev/rtw88_native/**"
       - "drivers/rtw88/native/**"
+      - "drivers/common/**"
+      - "tests/wifi_txq/**"
       - "sys/dev/mt76/mt7902/**"
       - "drivers/mt7902/**"
       - "drivers/ps3joy/**"
@@ -94,6 +98,9 @@ jobs:
             cc -Wall -Wextra -Werror tests/ps3joy_hid_test.c -lusbhid -o /tmp/ps3joy_hid_test
             /tmp/ps3joy_hid_test
             make -C drivers/mt7902 EXPORT_SYMS=mt7902_tx_reclaim
+            make -C tests/wifi_txq
+            kldload "$(make -C tests/wifi_txq -V .OBJDIR)/wifi_txq_test.ko"
+            kldunload wifi_txq_test
             make -C tests/mt7902_reclaim
             kldload "$(make -C drivers/mt7902 -V .OBJDIR)/if_mt7902_native.ko"
             kldload "$(make -C tests/mt7902_reclaim -V .OBJDIR)/mt7902_reclaim_test.ko"

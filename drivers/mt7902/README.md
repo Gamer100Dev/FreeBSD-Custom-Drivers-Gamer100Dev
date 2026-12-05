@@ -64,13 +64,14 @@ net80211 reference; Linux `mt76` is used as the hardware protocol reference.
   TSFT and PHY rate fields are deliberately omitted until the RX descriptor's
   TSF/rate information is decoded.
 * One 2048-entry Connac2 band-0 data TX ring on WFDMA queue 0, shared by
-  all four FreeBSD WME access categories; the AC is encoded in TXD0.QIDX and
+  four FIFO software queues, one per FreeBSD WME access category. Each
+  descriptor carries the Connac2 radio queue in TXD0.QIDX, and
   the native WME callback programs per-AC EDCA contention parameters through
   CE `SET_EDCA_PARMS`. The 8192-entry firmware token table is independent of
   descriptor indices. Software records the slot for each active token. A slot
   becomes reusable after descriptor completion and firmware TX_FREE. The 32-byte hardware TXP carries up to
   four segments mapped directly from the mbuf chain, each with a 12-bit length
-  and a last-segment bit; only the 32-byte TXWI/TXP is stored in the permanent
+  and a last-segment bit; only the 64-byte TXWI/TXP pair is stored in the permanent
   per-descriptor DMA buffer. Descriptor-done advances the queue. TX_FREE releases
   the payload mapping and completes the mbuf. Chains exceeding four DMA segments
   are defragmented once before mapping; total payload length can span all four
@@ -155,7 +156,7 @@ sessions use FreeBSD's software reorder state with matching Connac2 WTBL/STA
 records. ICV-failed frames are radiotap-only. All protected traffic and BA
 sessions still need over-the-air validation.
 
-TX uses basic legacy TXWI/TXP descriptors and four hardware queues with
+TX uses one band-0 data DMA ring and four radio access categories with
 FreeBSD WME/EDCA programming. The driver keeps each packet/node pending until
 the firmware's Connac2 TX_FREE notification returns its MSDU token, then
 completes the net80211 packet with the reported success/failure status.
@@ -197,11 +198,9 @@ RTW88 interface while testing MT7902 as a separate VAP.
 
 ## Continuous integration
 
-The FreeBSD 15.1 workflow compile-checks the in-tree Wi-Fi Makefile, the
-standalone `sys/modules/mt7902_native` entry point, and the optional
-`ng_ubt_mt7902` Bluetooth module. These are compile checks only: CI does not
-load the modules or validate RF scanning, association, suspend/resume, or
-Bluetooth operation on physical hardware.
+The FreeBSD 15.1 workflow builds all four native modules, loads the queue
+regression module and exercises MT7902 reclaim in a VM. Scanning, association,
+suspend/resume and sustained wireless throughput still require physical hardware.
 
 ## Explicit Linux parity differences still open
 
@@ -209,7 +208,7 @@ The following are known port deltas, not claims of upstream equivalence:
 
 | Area | Linux MT7902 reference at `87b67aa8` | Current FreeBSD implementation |
 |---|---|---|
-| Data TX ring | One 2048-descriptor band-0 data ring; logical AC queues share it | One 2048-descriptor band-0 data ring; AC is encoded in TXD0.QIDX |
+| Data TX ring | One 2048-descriptor band-0 data ring; logical AC queues share it | Four host AC queues feed one 2048-descriptor band-0 ring. TXD0.QIDX selects BK=0, BE=1, VI=2 or VO=3. |
 | TX token table | 8192 tokens | 8192 pending tokens, allocated independently of DMA ring slots |
 | RX buffer size | 2048 bytes | 4096 bytes |
 | RX data ring | 1536 descriptors | 1536 descriptors |
@@ -217,13 +216,14 @@ The following are known port deltas, not claims of upstream equivalence:
 | MCU-WM queue | Hardware queue 15; no MCU-WA RX ring | Queue 15; no MCU-WA RX ring |
 | Firmware-download queue | Hardware queue 16 | Queue 16 |
 
-The MT7902 TX ring geometry and token capacity now match the Linux reference
-(2048 band-0 descriptors and 8192 TX tokens). The FreeBSD implementation
-retains a 4096-byte DMA buffer per TX descriptor; its RX buffer allocation
-also differs from the Linux 2048-byte buffer and needs separate memory and
-throughput validation. Matching ring geometry is not full TX-path parity.
-The current four-ring layout is retained as a FreeBSD implementation choice
-until the descriptor/queue mapping is changed and validated on the device.
+Linux aliases the logical AC queues to queue 0 in
+`mt76_connac_init_tx_queues()`. When writing an ordinary data descriptor it
+also maps the mac80211 AC into TXD0.QIDX. FreeBSD uses the same radio indexes,
+with a named translation from net80211's different AC numbering. Both the
+descriptor and the firmware EDCA request now use that translation.
+The host scheduler serves backlogged voice, video, best-effort and background
+queues in a 4:3:2:1 packet ratio. MT7902 allocates 64 bytes of metadata per
+data TX slot and maps the payload separately. RX buffers remain 4096 bytes.
 
 Other outstanding feature differences include translated multicast/broadcast
 RX, translated protected RX, translated A-MSDU, full mt76 per-station rate
