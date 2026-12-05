@@ -16,6 +16,7 @@ on:
       - "sys/modules/ng_ubt_mt7902/**"
       - "tests/mt7902_*.c"
       - "tests/ps3joy_hid_test.c"
+      - "tests/rtw88_rx_record_test.c"
       - "tests/mt7902_reclaim/**"
       - "upstream/**"
       - ".gitignore"
@@ -35,6 +36,7 @@ on:
       - "sys/modules/ng_ubt_mt7902/**"
       - "tests/mt7902_*.c"
       - "tests/ps3joy_hid_test.c"
+      - "tests/rtw88_rx_record_test.c"
       - "tests/mt7902_reclaim/**"
       - "upstream/**"
       - ".gitignore"
@@ -87,6 +89,8 @@ jobs:
             test -s build-native/if_mt7902_native.ko
             test -s build-native/ng_ubt_mt7902.ko
             test -s build-native/ps3joy.ko
+            cc -std=c11 -Wall -Wextra -Werror tests/rtw88_rx_record_test.c -o /tmp/rtw88_rx_record_test
+            /tmp/rtw88_rx_record_test
             cc -Wall -Wextra -Werror tests/ps3joy_hid_test.c -lusbhid -o /tmp/ps3joy_hid_test
             /tmp/ps3joy_hid_test
             make -C drivers/mt7902 EXPORT_SYMS=mt7902_tx_reclaim
