@@ -32,10 +32,22 @@ if [ "$build_id" != source-unversioned ] && ! git -C "$repo" diff --quiet HEAD -
 fi
 printf '#define RTW88_NATIVE_BUILD_ID "%s"\n' "$build_id" > "$stage/sys/dev/rtw88_native/rtw88_native_build.h"
 
-for module in mt7902_native rtw88_native ng_ubt_mt7902 ps3joy; do
+# Build the generic transport against the same source as its subclasses.
+mkdir "$stage/sys/modules/ubt"
+cp "$src/sys/modules/netgraph/bluetooth/ubt/Makefile" "$stage/sys/modules/ubt/"
+cp "$src/sys/netgraph/bluetooth/drivers/ubt/ng_ubt.c" "$stage/sys/modules/ubt/"
+ubt_patch="$repo/patches/ng_ubt/0001-probe-only-hci-interfaces.patch"
+ubt_source="$stage/sys/modules/ubt/ng_ubt.c"
+if patch -C -f -R "$ubt_source" < "$ubt_patch" >/dev/null 2>&1; then
+    : # Matching fix is already in this source tree.
+else
+    patch -s -f "$ubt_source" < "$ubt_patch"
+fi
+for module in mt7902_native rtw88_native ubt ng_ubt_mt7902 ps3joy; do
     dir="$stage/sys/modules/$module"
     case "$module" in
         mt7902_native|rtw88_native) name=if_$module ;;
+        ubt) name=ng_ubt ;;
         *) name=$module ;;
     esac
     # Match the user's kernel build options if KERNBUILDDIR was supplied.
@@ -47,4 +59,4 @@ done
 for file in "$stage"/output/*.ko; do
     mv -f "$file" "$out/"
 done
-echo "Built if_mt7902_native.ko, if_rtw88_native.ko, ng_ubt_mt7902.ko and ps3joy.ko in $out"
+echo "Built if_mt7902_native.ko, if_rtw88_native.ko, ng_ubt.ko, ng_ubt_mt7902.ko and ps3joy.ko in $out"

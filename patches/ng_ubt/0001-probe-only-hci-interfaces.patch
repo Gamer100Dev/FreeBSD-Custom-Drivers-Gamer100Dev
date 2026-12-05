@@ -1,0 +1,35 @@
+--- a/sys/netgraph/bluetooth/drivers/ubt/ng_ubt.c
++++ b/sys/netgraph/bluetooth/drivers/ubt/ng_ubt.c
+@@ -631,17 +631,21 @@
+ 	if (id == NULL)
+ 		return (ENXIO);
+ 
+-	if (uaa->info.bIfaceIndex != 0) {
+-		/* make sure we are matching the interface */
+-		if (id->match_flag_int_class &&
+-		    id->match_flag_int_subclass &&
+-		    id->match_flag_int_protocol)
+-			return (BUS_PROBE_GENERIC);
+-		else
+-			return (ENXIO);
+-	} else {
+-		return (BUS_PROBE_GENERIC);
+-	}
++	if (uaa->info.bIfaceIndex != 0 &&
++	    !(id->match_flag_int_class && id->match_flag_int_subclass &&
++	    id->match_flag_int_protocol))
++		return (ENXIO);
++
++	/* Some composite radios give their auxiliary interrupt interface
++	 * the same class triple as HCI. Only the HCI interface has ACL pipes. */
++	if (usbd_get_endpoint(uaa->device, uaa->info.bIfaceIndex,
++	    &ubt_config[UBT_IF_0_BULK_DT_WR]) == NULL ||
++	    usbd_get_endpoint(uaa->device, uaa->info.bIfaceIndex,
++	    &ubt_config[UBT_IF_0_BULK_DT_RD]) == NULL ||
++	    usbd_get_endpoint(uaa->device, uaa->info.bIfaceIndex,
++	    &ubt_config[UBT_IF_0_INTR_DT_RD]) == NULL)
++		return (ENXIO);
++	return (BUS_PROBE_GENERIC);
+ } /* ubt_probe */
+ 
+ /*
