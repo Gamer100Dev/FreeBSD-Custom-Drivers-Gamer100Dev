@@ -1,4 +1,4 @@
-name: FreeBSD native RTW88 and MT7902 module build
+name: FreeBSD Wi-Fi and PS3 module build
 
 on:
   push:
@@ -7,11 +7,16 @@ on:
       - "CMakeLists.txt"
       - "tools/build-native-module.sh"
       - "sys/dev/rtw88_native/**"
+      - "drivers/rtw88/native/**"
       - "sys/dev/mt76/mt7902/**"
+      - "drivers/mt7902/**"
+      - "drivers/ps3joy/**"
       - "sys/modules/rtw88_native/**"
       - "sys/modules/mt7902_native/**"
       - "sys/modules/ng_ubt_mt7902/**"
       - "tests/mt7902_*.c"
+      - "tests/ps3joy_hid_test.c"
+      - "tests/mt7902_reclaim/**"
       - "upstream/**"
       - ".gitignore"
       - ".github/workflows/freebsd-native-module.yml"
@@ -21,11 +26,16 @@ on:
       - "CMakeLists.txt"
       - "tools/build-native-module.sh"
       - "sys/dev/rtw88_native/**"
+      - "drivers/rtw88/native/**"
       - "sys/dev/mt76/mt7902/**"
+      - "drivers/mt7902/**"
+      - "drivers/ps3joy/**"
       - "sys/modules/rtw88_native/**"
       - "sys/modules/mt7902_native/**"
       - "sys/modules/ng_ubt_mt7902/**"
       - "tests/mt7902_*.c"
+      - "tests/ps3joy_hid_test.c"
+      - "tests/mt7902_reclaim/**"
       - "upstream/**"
       - ".gitignore"
       - ".github/workflows/freebsd-native-module.yml"
@@ -76,6 +86,15 @@ jobs:
             test -s build-native/if_rtw88_native.ko
             test -s build-native/if_mt7902_native.ko
             test -s build-native/ng_ubt_mt7902.ko
+            test -s build-native/ps3joy.ko
+            cc -Wall -Wextra -Werror tests/ps3joy_hid_test.c -lusbhid -o /tmp/ps3joy_hid_test
+            /tmp/ps3joy_hid_test
+            make -C drivers/mt7902 EXPORT_SYMS=mt7902_tx_reclaim
+            make -C tests/mt7902_reclaim
+            kldload "$(make -C drivers/mt7902 -V .OBJDIR)/if_mt7902_native.ko"
+            kldload "$(make -C tests/mt7902_reclaim -V .OBJDIR)/mt7902_reclaim_test.ko"
+            kldunload mt7902_reclaim_test
+            kldunload if_mt7902_native
             file build-native/if_rtw88_native.ko
             file build-native/if_mt7902_native.ko
             file build-native/ng_ubt_mt7902.ko

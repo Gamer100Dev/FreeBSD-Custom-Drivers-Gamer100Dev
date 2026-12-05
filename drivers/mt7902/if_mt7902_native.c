@@ -47,6 +47,13 @@ mt7902_sysctl_init(struct mt7902_softc *sc)
 	    CTLFLAG_RW | CTLFLAG_MPSAFE, &sc->rx_debug, 0,
 	    "MT7902 RX diagnostics: 0=off, 1=frames/drops, 2=RX descriptors, 3=interrupts") == NULL)
 		return (ENOMEM);
+	if (SYSCTL_ADD_U64(ctx, SYSCTL_CHILDREN(tree), OID_AUTO, "tx_submitted",
+	    CTLFLAG_RD, &sc->tx_submit_count, 0, "TX descriptors submitted since scan start") == NULL ||
+	    SYSCTL_ADD_U64(ctx, SYSCTL_CHILDREN(tree), OID_AUTO, "tx_reclaimed",
+	    CTLFLAG_RD, &sc->tx_dma_done_count, 0, "TX descriptors reclaimed since scan start") == NULL ||
+	    SYSCTL_ADD_U64(ctx, SYSCTL_CHILDREN(tree), OID_AUTO, "tx_pending",
+	    CTLFLAG_RD, &sc->tx_pending_count, 0, "Packets awaiting firmware TX_FREE") == NULL)
+		return (ENOMEM);
 	return (0);
 }
 
@@ -493,3 +500,5 @@ static driver_t mt7902_driver = {
 };
 DRIVER_MODULE(mt7902_native, pci, mt7902_driver, 0, 0);
 MODULE_VERSION(mt7902_native, 1);
+MODULE_DEPEND(mt7902_native, wlan, 1, 1, 1);
+MODULE_DEPEND(mt7902_native, firmware, 1, 1, 1);

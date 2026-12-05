@@ -7,17 +7,34 @@
 !etc/rc.d/mt7902_native
 
 # Generated kmod dependency and interface files in the MT7902 source directory
-/sys/dev/mt76/mt7902/.depend*
-/sys/dev/mt76/mt7902/device_if.h
-/sys/dev/mt76/mt7902/bus_if.h
-/sys/dev/mt76/mt7902/pci_if.h
-/sys/dev/mt76/mt7902/usb_if.h
-/sys/dev/mt76/mt7902/usbdevs.h
-/sys/dev/mt76/mt7902/opt_*.h
-/sys/dev/mt76/mt7902/machine
-/sys/dev/mt76/mt7902/x86
-/sys/dev/mt76/mt7902/i386
+/drivers/mt7902/.depend*
+/drivers/mt7902/device_if.h
+/drivers/mt7902/bus_if.h
+/drivers/mt7902/pci_if.h
+/drivers/mt7902/usb_if.h
+/drivers/mt7902/usbdevs.h
+/drivers/mt7902/opt_*.h
+/drivers/mt7902/machine
+/drivers/mt7902/x86
+/drivers/mt7902/i386
 
 # Generated crash dumps
 *.core
 core
+
+/build-native/
+/drivers/ps3joy/.depend*
+/drivers/ps3joy/*_if.h
+/drivers/ps3joy/opt_*.h
+/drivers/ps3joy/export_syms
+/drivers/ps3joy/machine
+/drivers/ps3joy/i386
+/drivers/ps3joy/x86
+/drivers/mt7902/export_syms
+/tests/mt7902_reclaim/.depend*
+/tests/mt7902_reclaim/*_if.h
+/tests/mt7902_reclaim/opt_*.h
+/tests/mt7902_reclaim/export_syms
+/tests/mt7902_reclaim/machine
+/tests/mt7902_reclaim/i386
+/tests/mt7902_reclaim/x86

@@ -1,19 +1,19 @@
 # FreeBSD Custom Drivers — Gamer100Dev
 
-Native FreeBSD driver development, currently focused on the Realtek
-RTL8822BU USB Wi-Fi adapter (USB ID `0bda:b812`).
+## Driver sources
 
-## MT7902 native port
+| Source | Device and interface | Module |
+| --- | --- | --- |
+| [drivers/mt7902](drivers/mt7902) | MediaTek MT7902 PCIe station/monitor, firmware and WFDMA | `if_mt7902_native` |
+| [drivers/mt7902](drivers/mt7902) | Companion USB Bluetooth firmware bootstrap | `ng_ubt_mt7902` |
+| [drivers/rtw88/native](drivers/rtw88/native) | Realtek RTL8822BU USB, native net80211 | `if_rtw88_native` |
+| [drivers/rtw88/linuxkpi](drivers/rtw88/linuxkpi) | Separate RTW88 LinuxKPI implementation | separate FreeBSD overlay |
+| [drivers/ps3joy](drivers/ps3joy) | Wired Sony Sixaxis/DualShock 3, USB ID 054c:0268 | `ps3joy` |
 
-An initial native FreeBSD PCI resource layer for MediaTek MT7902 (`14c3:7902`)
-is in `sys/dev/mt76/mt7902/`, with a module Makefile in
-`sys/modules/mt7902_native/`. It is independent of LinuxKPI. The upstream
-Linux mt76 repository is cloned under `vendor/mt76/` as reference source.
-The current module only matches the PCI function and sets up MMIO/DMA
-resources; firmware boot, radio queues, net80211, scanning, association,
-packet I/O, and MediaTek Bluetooth firmware setup are not implemented yet.
-See `sys/dev/mt76/mt7902/README.md` for scope and build instructions, and
-`firmware/mediatek/` for licensed firmware payloads.
+The previous source paths remain available as symlinks. Firmware is under
+`firmware/`. Comparison trees are under `vendor/`. See the
+[station and controller validation guide](docs/DRIVER-VALIDATION.md) for
+the failure mechanisms, build instructions, SDL mapping and on-device checks.
 
 ## Native RTW88 driver
 
@@ -37,7 +37,7 @@ On the FreeBSD machine, with a matching FreeBSD source tree:
 
 ```sh
 tools/build-native-module.sh
-sh tools/install-native-autostart.sh
+sudo sh tools/install-native-autostart.sh
 ```
 
 The installer places `if_rtw88_native.ko` in `/boot/modules`, installs the

@@ -1,16 +1,15 @@
-# Native RTL8822BU module build helper
+# Building the native drivers
 
-This helper builds the current experimental driver against a FreeBSD source
-tree. It overlays the driver source into the tree (without changing other
-files), then invokes the in-tree kernel-module build system.
-
-On the target FreeBSD system, ensure the source tree matches the running
-kernel release as closely as possible:
+From the repository root on FreeBSD, point SRCROOT at sources matching the
+running kernel. If you have a custom kernel build directory, also export
+KERNBUILDDIR with its absolute path.
 
 ```sh
-sudo SRCROOT=/usr/src sh tools/build-native-module.sh
+SRCROOT=/usr/src sh tools/build-native-module.sh
+ls -lh build-native/*.ko
 ```
 
-The output module is at `$SRCROOT/sys/modules/rtw88_native/if_rtw88_native.ko`.
-This is a compile-only helper; it does not install or load the module, and
-it does not imply hardware support or successful attach.
+The helper builds in a temporary directory, reads the kernel sources and
+places the four modules in `build-native/`. Set OUTDIR to choose another
+destination. Installation is a separate step. See [the validation
+guide](DRIVER-VALIDATION.md) before replacing an active Wi-Fi module.

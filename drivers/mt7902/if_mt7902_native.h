@@ -211,6 +211,7 @@ struct mt7902_dma_buffer {
 	bus_dmamap_t tx_map;
 	size_t len;
 	bool dma_pending;
+	bool tx_map_created;
 	bool tx_map_loaded;
 };
 
@@ -233,9 +234,10 @@ struct mt7902_ring {
 
 /*
  * Keep the original mbuf/node until firmware emits Connac2 TX_FREE. The
- * payload DMA map belongs to its WFDMA ring slot and is released at DMA-done.
+ * saved slot identifies the payload mapping held until that same TX_FREE.
  */
 struct mt7902_tx_pending {
+	uint16_t slot;
 	struct mbuf *m;
 	struct ieee80211_node *ni;
 	bool active;

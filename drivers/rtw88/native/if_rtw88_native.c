@@ -156,11 +156,14 @@ rtw88_native_vap_newstate(struct ieee80211vap *vap,
 	uint16_t aid;
 	enum ieee80211_state ostate;
 	int linked, error;
+	bool was_associated;
 
 	nvp = (struct rtw88_native_vap *)vap;
 	sc = vap->iv_ic->ic_softc;
 	ic = vap->iv_ic;
 	ostate = vap->iv_state;
+	was_associated = ostate == IEEE80211_S_RUN ||
+	    ostate == IEEE80211_S_SLEEP || ostate == IEEE80211_S_CSA;
 	/*
 	 * Match Linux rtw_ops_add_interface()/rtw_vif_port_config():
 	 * program the actual VAP MAC into port-0 MACID registers before the
@@ -178,8 +181,9 @@ rtw88_native_vap_newstate(struct ieee80211vap *vap,
 			return (error);
 	}
 	if (vap->iv_opmode == IEEE80211_M_STA &&
-	    ((nstate == IEEE80211_S_RUN && ostate != IEEE80211_S_RUN) ||
-	    (ostate == IEEE80211_S_RUN && nstate != IEEE80211_S_RUN))) {
+	    ((nstate == IEEE80211_S_RUN && !was_associated) ||
+	    (was_associated && nstate != IEEE80211_S_RUN &&
+	    nstate != IEEE80211_S_SLEEP && nstate != IEEE80211_S_CSA))) {
 		linked = (nstate == IEEE80211_S_RUN);
 		bzero(bssid, sizeof(bssid));
 		aid = 0;
@@ -353,20 +357,18 @@ rtw88_native_set_channel(struct ieee80211com *ic)
 	int channel, error;
 
 	sc = ic->ic_softc;
-	c = ic->ic_curchan;
-	if (c == NULL)
-		return;
-	channel = c->ic_ieee;
-
-	/* Serialize scan channel changes against sysctl start/stop/manual tune. */
+	/* A scan must be able to retune to the association channel. */
 	mtx_lock(&sc->mtx);
-	if (sc->dying || sc->detaching || !sc->hw_started || sc->hw_busy) {
+	while (sc->hw_busy && sc->hw_started && !sc->hw_stopping &&
+	    !sc->dying && !sc->detaching)
+		cv_wait(&sc->io_drain_cv, &sc->mtx);
+	c = ic->ic_curchan;
+	if (c == NULL || c == IEEE80211_CHAN_ANYC || sc->hw_stopping ||
+	    sc->dying || sc->detaching || !sc->hw_started) {
 		mtx_unlock(&sc->mtx);
-		device_printf(sc->dev,
-		    "skipping channel %d change while hardware is busy or stopped\n",
-		    channel);
 		return;
 	}
+	channel = c->ic_ieee;
 	sc->hw_busy = 1;
 	mtx_unlock(&sc->mtx);
 
@@ -410,13 +412,12 @@ rtw88_native_tx_enqueue(struct rtw88_native_softc *sc, struct mbuf *m)
 	} else {
 		error = mbufq_enqueue(&sc->tx_queue, m);
 		if (error == 0) {
+			taskqueue_enqueue(taskqueue_thread, &sc->tx_task);
 			sc->tx_queue_depth++;
 			sc->tx_queued_count++;
 		}
 	}
 	mtx_unlock(&sc->mtx);
-	if (error == 0)
-		taskqueue_enqueue(taskqueue_thread, &sc->tx_task);
 	return (error);
 }
 
@@ -527,13 +528,14 @@ rtw88_native_transmit(struct ieee80211com *ic, struct mbuf *m)
  * Send one 802.11 MPDU through the RTW88 48-byte descriptor and the USB
  * endpoint selected by the RTL8822B queue map. Management/control frames use
  * QSEL_MGMT; group-addressed data uses QSEL_HIGH; unicast data maps the
- * net80211 WME access category to its 802.11 TID. TX is serialized by the
+ * on-air QoS TID to the matching hardware queue. TX is serialized by the
  * sleepable TX task.
  */
 static int
 rtw88_native_tx_one(struct rtw88_native_softc *sc, struct ieee80211_node *ni,
-    struct mbuf *m)
+    struct mbuf **mp)
 {
+	struct mbuf *m = *mp, *head;
 	struct ieee80211_frame_min whbuf;
 	struct ieee80211_frame_min *wh;
 	struct rtw88_native_txdesc_params params;
@@ -541,7 +543,7 @@ rtw88_native_tx_one(struct rtw88_native_softc *sc, struct ieee80211_node *ni,
 	uint16_t frame_len, transfer_len;
 	uint8_t qsel, endpoint, rate_id;
 	uint8_t type;
-	int ac, channel;
+	int qos_offset, channel, hdrlen;
 	uint16_t seqctl;
 	usb_error_t uerr;
 	struct ieee80211_key *key;
@@ -557,6 +559,27 @@ rtw88_native_tx_one(struct rtw88_native_softc *sc, struct ieee80211_node *ni,
 	if (m->m_pkthdr.len >= sizeof(whbuf)) {
 		m_copydata(m, 0, sizeof(whbuf), (caddr_t)&whbuf);
 		if ((whbuf.i_fc[1] & IEEE80211_FC1_PROTECTED) != 0) {
+			/* crypto_encap takes the head by value and prepends the IV. */
+			if ((whbuf.i_fc[0] & IEEE80211_FC0_TYPE_MASK) ==
+			    IEEE80211_FC0_TYPE_CTL)
+				return (EINVAL);
+			hdrlen = ieee80211_hdrspace(ni->ni_ic, &whbuf);
+			if (m->m_pkthdr.len < hdrlen)
+				return (EMSGSIZE);
+			if (m->m_len < hdrlen || M_LEADINGSPACE(m) < 8) {
+				head = m_gethdr(M_NOWAIT, m->m_type);
+				if (head == NULL)
+					return (ENOBUFS);
+				m_move_pkthdr(head, m);
+				head->m_data += 8; /* CCMP/TKIP IV */
+				m_copydata(m, 0, hdrlen, mtod(head, caddr_t));
+				head->m_len = hdrlen;
+				m_adj(m, hdrlen);
+				while (m != NULL && m->m_len == 0)
+					m = m_free(m);
+				head->m_next = m;
+				*mp = m = head;
+			}
 			key = ieee80211_crypto_encap(ni, m);
 			if (key == NULL)
 				return (ENOBUFS);
@@ -617,28 +640,20 @@ rtw88_native_tx_one(struct rtw88_native_softc *sc, struct ieee80211_node *ni,
 	    type == IEEE80211_FC0_TYPE_CTL) {
 		qsel = RTW88_NATIVE_TXQSEL_MGMT;
 	} else if (type == IEEE80211_FC0_TYPE_DATA) {
-		/*
-		 * Group receiver-addressed data uses QSEL_HIGH; unicast receiver
-		 * data uses the TID corresponding to net80211's WME access category.
-		 * FreeBSD stores AC in M_WME_GETAC(), while the descriptor needs TID.
-		 */
 		if (IEEE80211_IS_MULTICAST(wh->i_addr1)) {
 			qsel = RTW88_NATIVE_TXQSEL_HIGH;
-		} else if ((m->m_flags & M_EAPOL) != 0) {
-			/*
-			 * FreeBSD tags PAE frames M_EAPOL and promotes their WME
-			 * category to VO, but transmits them as non-QoS data.
-			 * Match the FreeBSD LinuxKPI RTW88 path: put EAPOL on
-			 * BE/TID0, rather than mapping the promoted VO category to QSEL_BEACON.
-			 */
-			qsel = RTW88_NATIVE_TXQSEL_TID0;
-		} else {
-			ac = M_WME_GETAC(m);
-			if (ac < WME_AC_BE || ac > WME_AC_VO)
+		} else if (IEEE80211_QOS_HAS_SEQ(wh)) {
+			qos_offset = sizeof(struct ieee80211_frame);
+			if (IEEE80211_IS_DSTODS(wh))
+				qos_offset += IEEE80211_ADDR_LEN;
+			if (m->m_pkthdr.len < qos_offset + 2)
 				return (EINVAL);
-			/* Linux maps BE/BK to their TIDs and VI/VO to BEACON. */
-			qsel = ac <= WME_AC_BK ? WME_AC_TO_TID(ac) :
-			    RTW88_NATIVE_TXQSEL_BEACON;
+			m_copydata(m, qos_offset, 1, (caddr_t)&qsel);
+			qsel &= IEEE80211_QOS_TID;
+			if (qsel > 7)
+				return (EINVAL);
+		} else {
+			qsel = RTW88_NATIVE_TXQSEL_TID0;
 		}
 	} else {
 		return (EOPNOTSUPP);
@@ -781,10 +796,11 @@ rtw88_native_tx_task(void *arg, int pending __unused)
 	struct rtw88_native_softc *sc;
 	struct ieee80211_node *ni;
 	struct mbuf *m;
-	int error, enabled;
+	int error, enabled, budget;
 
 	sc = arg;
-	for (;;) {
+	/* USB writes sleep. Give pending RX and management work a turn. */
+	for (budget = 0; budget < 16; budget++) {
 		mtx_lock(&sc->mtx);
 		m = mbufq_dequeue(&sc->tx_queue);
 		if (m != NULL)
@@ -792,11 +808,11 @@ rtw88_native_tx_task(void *arg, int pending __unused)
 		enabled = sc->tx_enabled && !sc->dying && !sc->detaching;
 		mtx_unlock(&sc->mtx);
 		if (m == NULL)
-			break;
+			return;
 
 		ni = (struct ieee80211_node *)m->m_pkthdr.rcvif;
 		m->m_pkthdr.rcvif = NULL;
-		error = enabled ? rtw88_native_tx_one(sc, ni, m) : ENETDOWN;
+		error = enabled ? rtw88_native_tx_one(sc, ni, &m) : ENETDOWN;
 
 		mtx_lock(&sc->mtx);
 		if (error == 0)
@@ -810,6 +826,10 @@ rtw88_native_tx_task(void *arg, int pending __unused)
 		/* Completes the mbuf and the node reference transferred by net80211. */
 		ieee80211_tx_complete(ni, m, error == 0 ? 0 : 1);
 	}
+	mtx_lock(&sc->mtx);
+	if (sc->tx_enabled && !sc->detaching && !mbufq_empty(&sc->tx_queue))
+		taskqueue_enqueue(taskqueue_thread, &sc->tx_task);
+	mtx_unlock(&sc->mtx);
 }
 
 static void
@@ -956,8 +976,12 @@ rtw88_native_rx_task(void *arg, int pending __unused)
 		 * This driver supports one VAP, matching rtw88's single station
 		 * interface in the current native port.
 		 */
+		IEEE80211_LOCK(&sc->ic);
 		vap = TAILQ_FIRST(&sc->ic.ic_vaps);
 		ifp = (vap != NULL) ? vap->iv_ifp : NULL;
+		if (ifp != NULL)
+			if_ref(ifp);
+		IEEE80211_UNLOCK(&sc->ic);
 		ipackets_before = (ifp != NULL) ?
 		    if_get_counter_default(ifp, IFCOUNTER_IPACKETS) : 0;
 
@@ -965,6 +989,8 @@ rtw88_native_rx_task(void *arg, int pending __unused)
 
 		ipackets_after = (ifp != NULL) ?
 		    if_get_counter_default(ifp, IFCOUNTER_IPACKETS) : 0;
+		if (ifp != NULL)
+			if_rele(ifp);
 		ipackets_delta = (ipackets_after >= ipackets_before) ?
 		    ipackets_after - ipackets_before : 0;
 
@@ -1028,6 +1054,8 @@ rtw88_native_sysctl_hw_start(SYSCTL_HANDLER_ARGS)
 	}
 	sc->hw_busy = 1;
 	sc->hw_stopping = (value == 0);
+	if (sc->hw_stopping)
+		cv_broadcast(&sc->io_drain_cv);
 	mtx_unlock(&sc->mtx);
 
 	/*
@@ -1785,6 +1813,7 @@ rtw88_native_detach(device_t dev)
 	if (sc->mtx_initialized) {
 		mtx_lock(&sc->mtx);
 		sc->detaching = 1;
+		cv_broadcast(&sc->io_drain_cv);
 		while (sc->hw_busy)
 			cv_wait(&sc->io_drain_cv, &sc->mtx);
 		mtx_unlock(&sc->mtx);
@@ -1851,5 +1880,6 @@ static driver_t rtw88_native_driver = {
 DRIVER_MODULE(rtw88_native, uhub, rtw88_native_driver, NULL, NULL);
 MODULE_DEPEND(rtw88_native, usb, 1, 1, 1);
 MODULE_DEPEND(rtw88_native, wlan, 1, 1, 1);
+MODULE_DEPEND(rtw88_native, firmware, 1, 1, 1);
 MODULE_VERSION(rtw88_native, 1);
 USB_PNP_HOST_INFO(rtw88_native_devs);

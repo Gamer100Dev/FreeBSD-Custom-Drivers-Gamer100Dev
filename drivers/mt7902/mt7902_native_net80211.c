@@ -1333,7 +1333,7 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	uint8_t dtim_period;
 	bool band2, rate_basic, qos, peer_ht, peer_vht, was_linked;
 	struct ieee80211_channel *chan;
-	int i, j, error;
+	int i, j, error, first_error;
 	uint16_t vht_rx_map, vht_tx_map;
 	uint8_t peer_rx_nss, mcs;
 
@@ -1344,7 +1344,7 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		qos = (ni->ni_flags & IEEE80211_NODE_QOS) != 0;
 		beacon_interval = ni->ni_intval;
 		dtim_period = ni->ni_dtim_period;
-		if (ni->ni_chan != NULL)
+		if (ni->ni_chan != NULL && ni->ni_chan != IEEE80211_CHAN_ANYC)
 			peer_channel = ni->ni_chan->ic_ieee;
 	} else if (linked) {
 		return (EINVAL);
@@ -1364,9 +1364,9 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	/* A disconnect may arrive without a live ni; use the saved/current channel. */
 	if (peer_channel == 0) {
 		chan = vap->iv_ic->ic_bsschan;
-		if (chan == NULL || chan->ic_ieee == 0)
+		if (chan == NULL || chan == IEEE80211_CHAN_ANYC || chan->ic_ieee == 0)
 			chan = vap->iv_ic->ic_curchan;
-		if (chan != NULL)
+		if (chan != NULL && chan != IEEE80211_CHAN_ANYC)
 			peer_channel = chan->ic_ieee;
 	}
 	if (peer_channel == 0) {
@@ -1432,11 +1432,13 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	error = mt7902_mcu_send_response(sc,
 	    MT7902_MCU_UNI_CMD(0x02) /* UNI_BSS_INFO_UPDATE */,
 	    &bss, sizeof(bss), NULL, &(size_t){0});
+	first_error = error;
 	if (error != 0) {
 		device_printf(sc->dev,
 		    "association BSS_INFO_UPDATE failed: error=%d channel=%u band=%s\n",
 		    error, peer_channel, band2 ? "2.4GHz" : "5GHz");
-		return (error);
+		if (linked)
+			return (error);
 	}
 
 	/*
@@ -1454,7 +1456,10 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 			device_printf(sc->dev,
 			    "association SET_BSS_ABORT submission failed: error=%d\n",
 			    error);
-			return (error);
+			if (linked)
+				return (error);
+			if (first_error == 0)
+				first_error = error;
 		}
 	}
 	if (!linked) {
@@ -1476,7 +1481,7 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		mvp->peer_dtim_period = 0;
 		mvp->peer_qos = false;
 		mvp->peer_channel = 0;
-		return (error);
+		return (first_error != 0 ? first_error : error);
 	}
 
 	/* Tell firmware the association AID/DTIM parameters after BSS setup. */
@@ -1763,11 +1768,13 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		    MT7902_MCU_UNI_CMD(MT7902_MCU_UNI_STA_REC_UPDATE),
 		    request, offset, NULL, &(size_t){0});
 	}
-	if (error != 0)
+	if (error != 0) {
+		(void)mt7902_mcu_abort_bss(sc);
+		(void)mt7902_sta_disconnect(sc, peer, aid, qos);
 		device_printf(sc->dev,
 		    "association STA_REC_UPDATE failed: error=%d aid=%u channel=%u ht=%u vht=%u qos=%u\n",
 		    error, aid, peer_channel, peer_ht, peer_vht, qos);
-	if (error == 0) {
+	} else {
 		mvp->linked = true;
 		IEEE80211_ADDR_COPY(mvp->peer_bssid, peer);
 		mvp->peer_aid = aid;
@@ -1803,9 +1810,10 @@ mt7902_vap_newstate(struct ieee80211vap *vap, enum ieee80211_state nstate,
 	/* Monitor VAPs have no station BSS node or association state to program. */
 	if (vap->iv_opmode != IEEE80211_M_STA)
 		return (mvp->newstate(vap, nstate, arg));
-	linked = nstate == IEEE80211_S_RUN;
+	linked = nstate == IEEE80211_S_RUN || (mvp->linked &&
+	    (nstate == IEEE80211_S_SLEEP || nstate == IEEE80211_S_CSA));
 	if (linked != mvp->linked) {
-		if (vap->iv_bss != NULL)
+		if (linked && vap->iv_bss != NULL)
 			ni = ieee80211_ref_node(vap->iv_bss);
 		IEEE80211_UNLOCK(ic);
 		error = mt7902_link_update(vap, ni, linked);
@@ -2339,7 +2347,8 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 		return (EINVAL);
 	ring = &sc->tx_data[0];
 	/* Record the pre-encapsulation 802.11 frame for BPF/radiotap users. */
-	if (ni != NULL && ieee80211_radiotap_active_vap(ni->ni_vap)) {
+	if (ni != NULL && ni->ni_chan != NULL &&
+	    ni->ni_chan != IEEE80211_CHAN_ANYC && ieee80211_radiotap_active_vap(ni->ni_vap)) {
 		sc->tx_tap.wt_flags = 0;
 		sc->tx_tap.wt_pad = 0;
 		sc->tx_tap.wt_chan_freq = htole16(ni->ni_chan->ic_freq);
@@ -2388,7 +2397,8 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	}
 	mtx_lock(&sc->mtx);
 	/* Preserve one empty descriptor, as the mt76 DMA queue does. */
-	if (ring->queued >= ring->ndesc - 1) {
+	if (ring->queued >= ring->ndesc - 1 ||
+	    ring->buf[ring->head].tx_map_loaded) {
 		sc->tx_dma_busy++;
 		mtx_unlock(&sc->mtx);
 		return (EBUSY);
@@ -2486,7 +2496,7 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	mtx_lock(&sc->mtx);
 	if (ring->head != idx) {
 		mtx_unlock(&sc->mtx);
-		return (EBUSY);
+		return (EIO);
 	}
 	bus_dmamap_sync(ring->desc_tag, ring->desc_map,
 	    BUS_DMASYNC_POSTREAD | BUS_DMASYNC_POSTWRITE);
@@ -2496,18 +2506,11 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 		    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
 		sc->tx_dma_busy++;
 		mtx_unlock(&sc->mtx);
-		return (EBUSY);
+		return (EIO);
 	}
 	bus_dmamap_sync(ring->desc_tag, ring->desc_map,
 	    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
 
-	/* The previous mapping is safe to release only after descriptor DONE. */
-	if (buf->tx_map_loaded) {
-		bus_dmamap_sync(ring->tx_pkt_tag, buf->tx_map,
-		    BUS_DMASYNC_POSTWRITE);
-		bus_dmamap_unload(ring->tx_pkt_tag, buf->tx_map);
-		buf->tx_map_loaded = false;
-	}
 	if (buf->dma_pending) {
 		bus_dmamap_sync(ring->buf_tag, buf->map, BUS_DMASYNC_POSTWRITE);
 		buf->dma_pending = false;
@@ -2533,7 +2536,7 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	}
 	if (error != 0) {
 		mtx_unlock(&sc->mtx);
-		return (error);
+		return (error == EBUSY ? ENOBUFS : error);
 	}
 	if (tx_nsegs <= 0 || tx_nsegs > MT7902_TXP_MAX_SEGS) {
 		bus_dmamap_unload(ring->tx_pkt_tag, buf->tx_map);
@@ -2681,6 +2684,7 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	 */
 	if (sc->tx_pending[msdu_id].active)
 		panic("mt7902: duplicate TX token %u", msdu_id);
+	sc->tx_pending[msdu_id].slot = idx;
 	sc->tx_pending[msdu_id].m = m;
 	sc->tx_pending[msdu_id].ni = ni;
 	sc->tx_pending[msdu_id].active = true;
@@ -2726,7 +2730,7 @@ mt7902_tx_kick_queues(struct mt7902_softc *sc, uint32_t kick_mask)
 }
 
 /*
- * Reclaim completed band-0 data descriptors and release their payload maps.
+ * Reclaim completed band-0 data descriptors. TX_FREE owns payload cleanup.
  * MT76 performs this queue cleanup before consuming firmware TX_FREE tokens.
  * sc->mtx serializes this with TX descriptor publication and TXP map loading.
  */
@@ -2740,8 +2744,7 @@ mt7902_tx_reclaim(struct mt7902_softc *sc)
 
 	ring = &sc->tx_data[0];
 	mtx_lock(&sc->mtx);
-	if (ring->desc == NULL || ring->desc_map == NULL ||
-	    ring->queued == 0) {
+	if (ring->desc == NULL || ring->queued == 0) {
 		mtx_unlock(&sc->mtx);
 		return;
 	}
@@ -2760,12 +2763,7 @@ mt7902_tx_reclaim(struct mt7902_softc *sc)
 			    BUS_DMASYNC_POSTWRITE);
 			buf->dma_pending = false;
 		}
-		if (buf->tx_map_loaded) {
-			bus_dmamap_sync(ring->tx_pkt_tag, buf->tx_map,
-			    BUS_DMASYNC_POSTWRITE);
-			bus_dmamap_unload(ring->tx_pkt_tag, buf->tx_map);
-			buf->tx_map_loaded = false;
-		}
+		/* Firmware still owns the payload until TX_FREE. */
 		ring->tail = (idx + 1) % ring->ndesc;
 		ring->queued--;
 		sc->tx_dma_done_count++;
@@ -3215,10 +3213,10 @@ mt7902_tx_task(void *arg, int pending __unused)
 			/* Preserve the packet; DMA/TX_FREE events will retry the queue. */
 			m->m_pkthdr.rcvif = (void *)ni;
 			mtx_lock(&sc->mtx);
-			mbufq_enqueue(&sc->txq, m);
+			mbufq_prepend(&sc->txq, m);
 			mtx_unlock(&sc->mtx);
 			blocked = true;
-			continue;
+			break;
 		}
 		if (error != 0) {
 			if (ni != NULL)

@@ -14,6 +14,7 @@ struct usb_ctl_request;
 
 #include <dev/usb/usb.h>
 #include <dev/usb/usbdi.h>
+#include <dev/usb/usbdi_util.h>
 #include <dev/usb/usbhid.h>
 #include <dev/usb/usb_generic.h>
 #include <dev/usb/usb_ioctl.h>
@@ -30,16 +31,10 @@ struct usb_ctl_request;
 #define PS3_REPORT_LENGTH    49
 #define PS3_MIN_REPORT_LEN   22
 
-#define PS3_OUTPUT_SIZE      36
-#define PS3_OUTPUT_DATA_SIZE 35
-
 #define PS3_XFER_IN          0
-#define PS3_XFER_RUMBLE      1
-#define PS3_XFER_COUNT       2
+#define PS3_XFER_COUNT       1
 
 #define PS3_RPT_ID           0x01
-#define PS3_HID_SET_REPORT   0x09
-#define PS3_HID_OUTPUT       0x02
 
 #define PS3_BUTTONS_1        2
 #define PS3_BUTTONS_2        3
@@ -89,13 +84,6 @@ struct ps3_softc {
 
 	int sc_have_prev;
 
-	uint8_t sc_rumble_strong;
-	uint8_t sc_rumble_weak;
-
-	int sc_rumble_pending;
-
-	uint8_t sc_output[PS3_OUTPUT_SIZE];
-
 	uint16_t sc_uhid_isize;
 	uint16_t sc_uhid_osize;
 	uint16_t sc_uhid_fsize;
@@ -108,16 +96,6 @@ static int ps3_detach(device_t dev);
 static void ps3_intr_callback(
     struct usb_xfer *xfer,
     usb_error_t error);
-
-static void ps3_rumble_callback(
-    struct usb_xfer *xfer,
-    usb_error_t error);
-
-static void ps3_ev_event(
-    struct evdev_dev *evdev,
-    uint16_t type,
-    uint16_t code,
-    int32_t value);
 
 static int ps3_uhid_open(
     struct usb_fifo *fifo,
@@ -151,103 +129,8 @@ static void ps3_uhid_start_write(
 static void ps3_uhid_stop_write(
     struct usb_fifo *fifo);
 
-static const struct evdev_methods ps3_evdev_methods = {
-	.ev_event = ps3_ev_event
-};
+#include "ps3_report.h"
 
-static const uint8_t ps3_uhid_report_desc[] = {
-	0x05, 0x01,
-	0x09, 0x04,
-	0xA1, 0x01,
-	0xA1, 0x02,
-	0x85, 0x01,
-
-	0x75, 0x08,
-	0x95, 0x01,
-	0x15, 0x00,
-	0x26, 0xFF, 0x00,
-	0x81, 0x03,
-
-	0x75, 0x01,
-	0x95, 0x13,
-	0x15, 0x00,
-	0x25, 0x01,
-	0x35, 0x00,
-	0x45, 0x01,
-
-	0x05, 0x09,
-	0x19, 0x01,
-	0x29, 0x13,
-	0x81, 0x02,
-
-	0x75, 0x01,
-	0x95, 0x0D,
-	0x06, 0x00, 0xFF,
-	0x81, 0x03,
-
-	0x15, 0x00,
-	0x26, 0xFF, 0x00,
-	0x05, 0x01,
-	0x09, 0x01,
-	0xA1, 0x00,
-
-	0x75, 0x08,
-	0x95, 0x04,
-	0x35, 0x00,
-	0x46, 0xFF, 0x00,
-
-	0x09, 0x30,
-	0x09, 0x31,
-	0x09, 0x32,
-	0x09, 0x35,
-
-	0x81, 0x02,
-
-	0xC0,
-
-	0x05, 0x01,
-	0x95, 0x13,
-	0x09, 0x01,
-	0x81, 0x02,
-
-	0x95, 0x0C,
-	0x81, 0x01,
-
-	0x75, 0x10,
-	0x95, 0x04,
-	0x26, 0xFF, 0x03,
-	0x46, 0xFF, 0x03,
-	0x09, 0x01,
-	0x81, 0x02,
-
-	0xC0,
-
-	0xA1, 0x02,
-	0x85, 0x02,
-	0x75, 0x08,
-	0x95, 0x30,
-	0x09, 0x01,
-	0xB1, 0x02,
-	0xC0,
-
-	0xA1, 0x02,
-	0x85, 0xEE,
-	0x75, 0x08,
-	0x95, 0x30,
-	0x09, 0x01,
-	0xB1, 0x02,
-	0xC0,
-
-	0xA1, 0x02,
-	0x85, 0xEF,
-	0x75, 0x08,
-	0x95, 0x30,
-	0x09, 0x01,
-	0xB1, 0x02,
-	0xC0,
-
-	0xC0
-};
 
 static struct usb_fifo_methods ps3_uhid_fifo_methods = {
 	.f_open = ps3_uhid_open,
@@ -284,17 +167,6 @@ static const struct usb_config ps3_config[PS3_XFER_COUNT] = {
 		.timeout = 0,
 	},
 
-	[PS3_XFER_RUMBLE] = {
-		.type = UE_CONTROL,
-		.endpoint = 0,
-		.direction = UE_DIR_OUT,
-		.bufsize =
-		    sizeof(struct usb_device_request) +
-		    PS3_OUTPUT_DATA_SIZE,
-		.frames = 1,
-		.callback = ps3_rumble_callback,
-		.timeout = 1000,
-	}
 };
 
 static device_method_t ps3_methods[] = {
@@ -304,8 +176,9 @@ static device_method_t ps3_methods[] = {
 	DEVMETHOD_END
 };
 
+/* Share uhid unit allocation with uhid(4) and hidraw(4). */
 static driver_t ps3_driver = {
-	"ps3joy",
+	"uhid",
 	ps3_methods,
 	sizeof(struct ps3_softc)
 };
@@ -390,29 +263,14 @@ ps3_uhid_close(
 }
 
 static void
-ps3_uhid_start_read(
-    struct usb_fifo *fifo)
+ps3_uhid_start_read(struct usb_fifo *fifo __unused)
 {
-	struct ps3_softc *sc;
-
-	sc = usb_fifo_softc(fifo);
-
-	if (sc->sc_xfer[PS3_XFER_IN] != NULL)
-		usbd_transfer_start(
-		    sc->sc_xfer[PS3_XFER_IN]);
+	/* Input runs from attach through detach for both FIFO and evdev. */
 }
 
 static void
-ps3_uhid_stop_read(
-    struct usb_fifo *fifo)
+ps3_uhid_stop_read(struct usb_fifo *fifo __unused)
 {
-	struct ps3_softc *sc;
-
-	sc = usb_fifo_softc(fifo);
-
-	if (sc->sc_xfer[PS3_XFER_IN] != NULL)
-		usbd_transfer_stop(
-		    sc->sc_xfer[PS3_XFER_IN]);
 }
 
 static void
@@ -436,6 +294,7 @@ ps3_uhid_ioctl(
 {
 	struct ps3_softc *sc;
 	struct usb_gen_descriptor *ugd;
+	uint8_t report[PS3_REPORT_LENGTH];
 	uint32_t size;
 
 	sc = usb_fifo_softc(fifo);
@@ -461,8 +320,7 @@ ps3_uhid_ioctl(
 	case USB_SET_IMMED:
 		if (!(fflags & FREAD))
 			return (EPERM);
-
-		return (0);
+		return (*(int *)addr ? ENOTSUP : 0);
 
 	case USB_GET_REPORT_ID:
 		*(int *)addr = PS3_RPT_ID;
@@ -486,8 +344,11 @@ ps3_uhid_ioctl(
 		if (ugd->ugd_data == NULL)
 			return (0);
 
+		mtx_lock(&sc->sc_mtx);
+		memcpy(report, sc->sc_last_report, size);
+		mtx_unlock(&sc->sc_mtx);
 		if (copyout(
-		    sc->sc_last_report,
+		    report,
 		    ugd->ugd_data,
 		    size) != 0)
 			return (EFAULT);
@@ -520,22 +381,13 @@ ps3_uhid_ioctl_post(
 	return (ENOIOCTL);
 }
 
-static void
-ps3_build_uhid_report(
-    struct ps3_softc *sc,
-    const uint8_t *raw)
-{
-	memcpy(
-	    sc->sc_last_report,
-	    raw,
-	    PS3_REPORT_LENGTH);
-}
-
 static int
 ps3_attach(device_t dev)
 {
 	struct ps3_softc *sc;
 	struct usb_attach_arg *uaa;
+	uint8_t feature[17];
+	usb_error_t usb_error;
 	int error;
 
 	sc = device_get_softc(dev);
@@ -555,6 +407,16 @@ ps3_attach(device_t dev)
 	    NULL,
 	    MTX_DEF | MTX_RECURSE);
 
+	/* Genuine Sixaxis pads need GET_REPORT(F2) to stream input on USB. */
+	usb_error = usbd_req_get_report(sc->sc_udev, NULL, feature,
+	    sizeof(feature), uaa->info.bIfaceIndex, UHID_FEATURE_REPORT, 0xf2);
+	if (usb_error == USB_ERR_NORMAL_COMPLETION)
+		(void)usbd_req_get_report(sc->sc_udev, NULL, feature, 8,
+		    uaa->info.bIfaceIndex, UHID_FEATURE_REPORT, 0xf5);
+	else
+		device_printf(dev, "Sixaxis input activation: %s\n",
+		    usbd_errstr(usb_error));
+	sc->sc_last_report[0] = PS3_RPT_ID;
 	sc->sc_uhid_isize = PS3_REPORT_LENGTH;
 	sc->sc_uhid_osize = 0;
 	sc->sc_uhid_fsize = 0;
@@ -570,6 +432,8 @@ ps3_attach(device_t dev)
 	    sc->sc_evdev,
 	    "Sony PLAYSTATION(R)3 Controller");
 
+	evdev_set_cdev_mode(sc->sc_evdev, UID_ROOT, GID_OPERATOR, 0640);
+
 	evdev_set_phys(
 	    sc->sc_evdev,
 	    device_get_nameunit(dev));
@@ -581,11 +445,6 @@ ps3_attach(device_t dev)
 	    PS3_PRODUCT_ID,
 	    0);
 
-	evdev_set_methods(
-	    sc->sc_evdev,
-	    sc,
-	    &ps3_evdev_methods);
-
 	evdev_support_event(
 	    sc->sc_evdev,
 	    EV_KEY);
@@ -596,7 +455,7 @@ ps3_attach(device_t dev)
 
 	evdev_support_event(
 	    sc->sc_evdev,
-	    EV_FF);
+	    EV_SYN);
 
 	evdev_support_key(
 	    sc->sc_evdev,
@@ -769,12 +628,11 @@ ps3_attach(device_t dev)
 		return (error);
 	}
 
-	usbd_transfer_start(
-	    sc->sc_xfer[PS3_XFER_IN]);
+	mtx_lock(&sc->sc_mtx);
+	usbd_transfer_start(sc->sc_xfer[PS3_XFER_IN]);
+	mtx_unlock(&sc->sc_mtx);
 
-	device_printf(
-	    dev,
-	    "attached\n");
+	device_printf(dev, "ps3joy USB controller attached\n");
 
 	return (0);
 }
@@ -785,14 +643,6 @@ ps3_detach(device_t dev)
 	struct ps3_softc *sc;
 
 	sc = device_get_softc(dev);
-
-	if (sc->sc_xfer[PS3_XFER_IN] != NULL)
-		usbd_transfer_stop(
-		    sc->sc_xfer[PS3_XFER_IN]);
-
-	if (sc->sc_xfer[PS3_XFER_RUMBLE] != NULL)
-		usbd_transfer_stop(
-		    sc->sc_xfer[PS3_XFER_RUMBLE]);
 
 	usbd_transfer_unsetup(
 	    sc->sc_xfer,
@@ -814,136 +664,6 @@ ps3_detach(device_t dev)
 	sc->sc_udev = NULL;
 
 	return (0);
-}
-
-static void
-ps3_build_output_report(
-    struct ps3_softc *sc)
-{
-	memset(
-	    sc->sc_output,
-	    0,
-	    sizeof(sc->sc_output));
-
-	sc->sc_output[0] = PS3_RPT_ID;
-	sc->sc_output[1] = 0x00;
-	sc->sc_output[2] = 0xff;
-	sc->sc_output[3] =
-	    sc->sc_rumble_weak != 0 ? 0x01 : 0x00;
-	sc->sc_output[4] = 0xff;
-	sc->sc_output[5] = sc->sc_rumble_strong;
-}
-
-static void
-ps3_rumble_callback(
-    struct usb_xfer *xfer,
-    usb_error_t error)
-{
-	struct ps3_softc *sc;
-	struct usb_device_request req;
-	struct usb_page_cache *pc;
-
-	sc = usbd_xfer_softc(xfer);
-
-	switch (USB_GET_STATE(xfer)) {
-	case USB_ST_SETUP:
-		ps3_build_output_report(sc);
-
-		req.bmRequestType =
-		    UT_WRITE_CLASS_INTERFACE;
-
-		req.bRequest =
-		    PS3_HID_SET_REPORT;
-
-		USETW(
-		    req.wValue,
-		    (PS3_HID_OUTPUT << 8) |
-		    PS3_RPT_ID);
-
-		USETW(
-		    req.wIndex,
-		    PS3_INTERFACE);
-
-		USETW(
-		    req.wLength,
-		    PS3_OUTPUT_DATA_SIZE);
-
-		pc = usbd_xfer_get_frame(
-		    xfer,
-		    0);
-
-		usbd_copy_in(
-		    pc,
-		    0,
-		    &req,
-		    sizeof(req));
-
-		usbd_copy_in(
-		    pc,
-		    sizeof(req),
-		    &sc->sc_output[1],
-		    PS3_OUTPUT_DATA_SIZE);
-
-		usbd_xfer_set_frame_len(
-		    xfer,
-		    0,
-		    sizeof(req) +
-		    PS3_OUTPUT_DATA_SIZE);
-
-		usbd_transfer_submit(xfer);
-		return;
-
-	case USB_ST_TRANSFERRED:
-		sc->sc_rumble_pending = 0;
-		return;
-
-	default:
-		sc->sc_rumble_pending = 0;
-		return;
-	}
-}
-
-static void
-ps3_set_rumble(
-    struct ps3_softc *sc,
-    uint8_t strong,
-    uint8_t weak)
-{
-	if (sc->sc_xfer[PS3_XFER_RUMBLE] == NULL)
-		return;
-
-	sc->sc_rumble_strong = strong;
-	sc->sc_rumble_weak = weak;
-
-	if (sc->sc_rumble_pending)
-		return;
-
-	sc->sc_rumble_pending = 1;
-
-	usbd_transfer_start(
-	    sc->sc_xfer[PS3_XFER_RUMBLE]);
-}
-
-static void
-ps3_ev_event(
-    struct evdev_dev *evdev,
-    uint16_t type,
-    uint16_t code,
-    int32_t value)
-{
-	struct ps3_softc *sc;
-
-	sc = evdev_get_softc(evdev);
-
-	if (sc == NULL ||
-	    type != EV_FF ||
-	    code != FF_RUMBLE)
-		return;
-
-	ps3_set_rumble(
-	    sc,
-	    (uint32_t)value >> 8,
-	    (uint32_t)value & 0xff);
 }
 
 static void
@@ -979,10 +699,10 @@ ps3_intr_callback(
 		{PS3_BTN_R2, BTN_TR2},
 		{PS3_BTN_L1, BTN_TL},
 		{PS3_BTN_R1, BTN_TR},
-		{PS3_BTN_TRIANGLE, BTN_X},
+		{PS3_BTN_TRIANGLE, BTN_Y},
 		{PS3_BTN_CIRCLE, BTN_B},
 		{PS3_BTN_CROSS, BTN_A},
-		{PS3_BTN_SQUARE, BTN_Y}
+		{PS3_BTN_SQUARE, BTN_X}
 	};
 
 	sc = usbd_xfer_softc(xfer);
@@ -1166,6 +886,8 @@ ps3_intr_callback(
 		goto submit;
 
 	default:
+		if (error == USB_ERR_STALLED)
+			usbd_xfer_set_stall(xfer);
 		if (error != USB_ERR_CANCELLED)
 			goto submit;
 

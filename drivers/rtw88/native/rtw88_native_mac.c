@@ -936,14 +936,13 @@ rtw88_native_mac_set_scan_filter(struct rtw88_native_softc *sc, int scanning)
 		return (EINVAL);
 
 	mtx_lock(&sc->mtx);
-	if (sc->dying || sc->detaching || !sc->hw_started ||
+	while (sc->hw_busy && sc->hw_started && !sc->hw_stopping &&
+	    !sc->dying && !sc->detaching)
+		cv_wait(&sc->io_drain_cv, &sc->mtx);
+	if (sc->hw_stopping || sc->dying || sc->detaching || !sc->hw_started ||
 	    !sc->mac_initialized) {
 		mtx_unlock(&sc->mtx);
 		return (ENETDOWN);
-	}
-	if (sc->hw_busy) {
-		mtx_unlock(&sc->mtx);
-		return (EBUSY);
 	}
 	sc->hw_busy = 1;
 	mtx_unlock(&sc->mtx);
@@ -985,7 +984,10 @@ rtw88_native_mac_set_address(struct rtw88_native_softc *sc,
 		return (EINVAL);
 
 	mtx_lock(&sc->mtx);
-	if (sc->dying || sc->detaching || !sc->hw_started ||
+	while (sc->hw_busy && sc->hw_started && !sc->hw_stopping &&
+	    !sc->dying && !sc->detaching)
+		cv_wait(&sc->io_drain_cv, &sc->mtx);
+	if (sc->hw_stopping || sc->dying || sc->detaching || !sc->hw_started ||
 	    !sc->mac_initialized || !sc->firmware_running) {
 		mtx_unlock(&sc->mtx);
 		return (ENETDOWN);
@@ -994,10 +996,6 @@ rtw88_native_mac_set_address(struct rtw88_native_softc *sc,
 	    IEEE80211_ADDR_EQ(sc->station_macaddr, addr)) {
 		mtx_unlock(&sc->mtx);
 		return (0);
-	}
-	if (sc->hw_busy) {
-		mtx_unlock(&sc->mtx);
-		return (EBUSY);
 	}
 	sc->hw_busy = 1;
 	mtx_unlock(&sc->mtx);

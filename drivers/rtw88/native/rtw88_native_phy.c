@@ -1373,14 +1373,13 @@ rtw88_native_phy_scan_gain(struct rtw88_native_softc *sc, int enable)
 		return (EINVAL);
 
 	mtx_lock(&sc->mtx);
-	if (sc->dying || sc->detaching || !sc->powered ||
+	while (sc->hw_busy && sc->hw_started && !sc->hw_stopping &&
+	    !sc->dying && !sc->detaching)
+		cv_wait(&sc->io_drain_cv, &sc->mtx);
+	if (sc->hw_stopping || sc->dying || sc->detaching || !sc->powered ||
 	    !sc->phy_initialized) {
 		mtx_unlock(&sc->mtx);
 		return (EAGAIN);
-	}
-	if (sc->hw_busy) {
-		mtx_unlock(&sc->mtx);
-		return (EBUSY);
 	}
 	if ((enable && sc->scan_igi_valid) ||
 	    (!enable && !sc->scan_igi_valid)) {

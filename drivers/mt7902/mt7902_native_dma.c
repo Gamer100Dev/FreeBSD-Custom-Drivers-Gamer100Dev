@@ -71,7 +71,7 @@ mt7902_dma_mem_alloc(bus_dma_tag_t tag, size_t size, void **vaddr,
 	ctx.address = 0;
 	ctx.error = 0;
 	error = bus_dmamap_load(tag, *map, *vaddr, size, mt7902_dma_map_cb,
-	    &ctx, BUS_DMA_WAITOK);
+	    &ctx, BUS_DMA_NOWAIT);
 	if (error == 0)
 		error = ctx.error;
 	if (error != 0)
@@ -151,6 +151,7 @@ mt7902_ring_alloc(struct mt7902_softc *sc, struct mt7902_ring *ring,
 			    &buf->tx_map);
 			if (error != 0)
 				goto fail;
+			buf->tx_map_created = true;
 		}
 		error = mt7902_dma_mem_alloc(ring->buf_tag, buf_size,
 		    &buf->vaddr, &buf->map, &buf->paddr);
@@ -199,7 +200,7 @@ mt7902_ring_free(struct mt7902_ring *ring)
 
 	if (ring->buf != NULL) {
 		for (i = 0; i < ring->ndesc; i++) {
-			if (ring->buf[i].tx_map != NULL) {
+			if (ring->buf[i].tx_map_created) {
 				if (ring->buf[i].tx_map_loaded) {
 					bus_dmamap_sync(ring->tx_pkt_tag,
 					    ring->buf[i].tx_map, BUS_DMASYNC_POSTWRITE);
@@ -210,7 +211,7 @@ mt7902_ring_free(struct mt7902_ring *ring)
 				bus_dmamap_destroy(ring->tx_pkt_tag,
 				    ring->buf[i].tx_map);
 			}
-			if (ring->buf[i].map == NULL)
+			if (ring->buf[i].vaddr == NULL)
 				continue;
 			bus_dmamap_sync(ring->buf_tag, ring->buf[i].map,
 			    BUS_DMASYNC_POSTREAD | BUS_DMASYNC_POSTWRITE);
@@ -224,7 +225,7 @@ mt7902_ring_free(struct mt7902_ring *ring)
 		bus_dma_tag_destroy(ring->tx_pkt_tag);
 	if (ring->buf_tag != NULL)
 		bus_dma_tag_destroy(ring->buf_tag);
-	if (ring->desc_map != NULL) {
+	if (ring->desc != NULL) {
 		bus_dmamap_sync(ring->desc_tag, ring->desc_map,
 		    BUS_DMASYNC_POSTREAD | BUS_DMASYNC_POSTWRITE);
 		bus_dmamap_unload(ring->desc_tag, ring->desc_map);

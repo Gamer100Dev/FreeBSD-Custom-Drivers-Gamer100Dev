@@ -67,12 +67,12 @@ net80211 reference; Linux `mt76` is used as the hardware protocol reference.
   all four FreeBSD WME access categories; the AC is encoded in TXD0.QIDX and
   the native WME callback programs per-AC EDCA contention parameters through
   CE `SET_EDCA_PARMS`. The 8192-entry firmware token table is independent of
-  descriptor indices, so a DMA-completed descriptor can be reused while its
-  packet remains pending for TX_FREE. The 32-byte hardware TXP carries up to
+  descriptor indices. Software records the slot for each active token. A slot
+  becomes reusable after descriptor completion and firmware TX_FREE. The 32-byte hardware TXP carries up to
   four segments mapped directly from the mbuf chain, each with a 12-bit length
   and a last-segment bit; only the 32-byte TXWI/TXP is stored in the permanent
-  per-descriptor DMA buffer. DMA mappings are reclaimed on descriptor-done,
-  before firmware TX_FREE releases the mbuf. Chains exceeding four DMA segments
+  per-descriptor DMA buffer. Descriptor-done advances the queue. TX_FREE releases
+  the payload mapping and completes the mbuf. Chains exceeding four DMA segments
   are defragmented once before mapping; total payload length can span all four
   segment slots.
   TX submissions are asynchronous: the driver reclaims a slot only after its

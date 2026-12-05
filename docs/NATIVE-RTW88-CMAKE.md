@@ -9,9 +9,8 @@ cmake -S . -B build -DFREEBSD_SRCROOT=/usr/src
 cmake --build build
 ```
 
-The final module is copied to `build/if_rtw88_native.ko`. The source-tree
-module output is also retained under
-`$FREEBSD_SRCROOT/sys/modules/rtw88_native/if_rtw88_native.ko`.
+CMake produces `if_rtw88_native.ko`, `if_mt7902_native.ko`,
+`ng_ubt_mt7902.ko` and `ps3joy.ko` in the build directory.
 
 To install through CMake's install target:
 

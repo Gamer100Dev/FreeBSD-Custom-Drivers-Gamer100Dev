@@ -1,15 +1,8 @@
-# RTW88 driver
+# Realtek RTL8822BU
 
-The working FreeBSD driver source is at:
-
-`/sys/contrib/dev/rtw88/`
-
-In this repository, the path is:
-
-`sys/contrib/dev/rtw88/`
-
-The matching module Makefile is `sys/modules/rtw88/Makefile`. The FreeBSD stable/15 snapshot is also retained under `vendor/freebsd-stable-15/` for upstream comparison.
-
-The Linux upstream reference is retained under `vendor/linux-master/drivers/net/wireless/realtek/rtw88/`.
-
-See `upstream/IMPORT-MANIFEST.md` for exact source revisions.
+`native/` implements the FreeBSD USB and net80211 driver built as
+`if_rtw88_native.ko`. `linuxkpi/` contains the separate RTW88 LinuxKPI
+implementation. The native fixes target USB ID `0bda:b812`.
+The original FreeBSD overlay paths resolve to these directories.
+The imported comparison sources and revisions are listed in
+[the import manifest](../../upstream/IMPORT-MANIFEST.md).

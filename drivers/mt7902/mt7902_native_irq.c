@@ -742,6 +742,8 @@ mt7902_rx_tx_free(struct mt7902_softc *sc, const uint8_t *data, size_t len)
 {
 	struct ieee80211_node *ni;
 	struct mbuf *m;
+	struct mt7902_ring *ring = &sc->tx_data[0];
+	struct mt7902_dma_buffer *buf;
 	uint32_t info;
 	uint16_t count;
 	uint16_t msdu_id;
@@ -814,6 +816,11 @@ mt7902_rx_tx_free(struct mt7902_softc *sc, const uint8_t *data, size_t len)
 			mtx_unlock(&sc->mtx);
 			continue;
 		}
+		buf = &ring->buf[sc->tx_pending[msdu_id].slot];
+		bus_dmamap_sync(ring->tx_pkt_tag, buf->tx_map,
+		    BUS_DMASYNC_POSTWRITE);
+		bus_dmamap_unload(ring->tx_pkt_tag, buf->tx_map);
+		buf->tx_map_loaded = false;
 		m = sc->tx_pending[msdu_id].m;
 		ni = sc->tx_pending[msdu_id].ni;
 		bzero(&sc->tx_pending[msdu_id],

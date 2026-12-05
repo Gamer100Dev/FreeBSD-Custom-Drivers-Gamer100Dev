@@ -1,5 +1,5 @@
 # Native FreeBSD USB driver for Realtek RTL8822BU.
-.PATH: ${SRCTOP}/sys/dev/rtw88_native
+.PATH: ${.CURDIR}/../../dev/rtw88_native
 
 SYSDIR?=${SRCTOP}/sys
 .include "${SYSDIR}/conf/kern.opts.mk"

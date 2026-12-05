@@ -51,11 +51,8 @@ machine.
   radiotap/BPF features and hardware-crypto requests remain rejected.
 - Management/control frames use QSEL 18 on the management/high-priority OUT
   endpoint (0x05), with 1-Mbps CCK on 2.4 GHz and 6-Mbps OFDM on 5 GHz. Group-addressed data uses
-  QSEL_HIGH (17) on the high-priority endpoint. Unicast BE/BK map to their
-  corresponding TIDs (0/1); unicast VI/VO map to QSEL_BEACON (16), matching
-  Linux RTW88's three-pipe USB queue policy. Non-QoS unicast PAE/EAPOL frames
-  are explicitly routed to BE/TID0: FreeBSD marks them M_EAPOL and promotes
-  their WME category to VO, but the 802.11 frame itself is non-QoS. EAPOL
+  QSEL_HIGH (17) on the high-priority endpoint. Unicast QoS data selects the TID from the 802.11 header, including
+  four-address frames. Non-QoS unicast data uses TID 0. EAPOL
   retains the conservative 1-Mbps B rate profile.
 - USB transmit completion is returned to net80211 through
   `ieee80211_tx_complete()`; separate queue, completion and error counters
