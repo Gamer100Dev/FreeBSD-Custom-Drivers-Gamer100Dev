@@ -186,8 +186,8 @@ Check dmesg for "ps3joy USB controller attached". It uses the uhid device
 class so the raw node shares unit numbering with other USB HID devices.
 The kernel publishes evdev input as well as a raw 49-byte HID report.
 A user in the operator group can read the driver's evdev node. The
-wired target is USB `054c:0268`. Bluetooth controllers, effect uploads,
-LED output and clone-specific handshakes are outside the verified input path.
+wired target is USB `054c:0268`. For motor output and wireless pairing, see
+[rumble and Bluetooth setup](ROAMING-AND-CONTROLLERS.md#wired-rumble).
 
 With `evtest`, select the Sony device and check Cross/South, Circle/East,
 Square/West, Triangle/North, Guide, all D-pad directions, both sticks and

@@ -6,6 +6,10 @@ on:
       - ".gitmodules"
       - "CMakeLists.txt"
       - "tools/build-native-module.sh"
+      - "patches/ng_ubt/**"
+      - "patches/wpa_supplicant/**"
+      - "tools/build-roaming-supplicant.sh"
+      - "tools/ps3joy-rumble.c"
       - "sys/dev/rtw88_native/**"
       - "drivers/rtw88/native/**"
       - "drivers/common/**"
@@ -30,6 +34,10 @@ on:
       - ".gitmodules"
       - "CMakeLists.txt"
       - "tools/build-native-module.sh"
+      - "patches/ng_ubt/**"
+      - "patches/wpa_supplicant/**"
+      - "tools/build-roaming-supplicant.sh"
+      - "tools/ps3joy-rumble.c"
       - "sys/dev/rtw88_native/**"
       - "drivers/rtw88/native/**"
       - "drivers/common/**"
@@ -93,10 +101,13 @@ jobs:
             test -f build/if_rtw88_native.ko
             file build/if_rtw88_native.ko
             SRCROOT=/usr/src OUTDIR="$PWD/build-native" sh tools/build-native-module.sh
+            SRCROOT=/usr/src sh tools/build-roaming-supplicant.sh
             test -s build-native/if_rtw88_native.ko
             test -s build-native/if_mt7902_native.ko
             test -s build-native/ng_ubt_mt7902.ko
             test -s build-native/ps3joy.ko
+            test -s build-native/ng_ubt.ko
+            cc -Wall -Wextra -Werror tools/ps3joy-rumble.c -o /tmp/ps3joy-rumble
             cc -std=c11 -Wall -Wextra -Werror tests/rtw88_rx_record_test.c -o /tmp/rtw88_rx_record_test
             /tmp/rtw88_rx_record_test
             cc -Wall -Wextra -Werror tests/ps3joy_hid_test.c -lusbhid -o /tmp/ps3joy_hid_test

@@ -25,13 +25,17 @@ All four modules built, loaded and unloaded on FreeBSD 15.1-RELEASE amd64 in a V
 
 ## Build on FreeBSD
 
-From the repository root, build against the source tree matching the running kernel. The four modules are written to `build-native/`.
+From the repository root, build against the source tree matching the running kernel. The five modules are written to `build-native/`.
 
 ```sh
 SRCROOT=/usr/src sh tools/build-native-module.sh
 ```
 
 For an existing installation, the [replacement and rollback guide](docs/DRIVER-VALIDATION.md#build-and-switch-an-existing-installation) covers backing up installed modules and switching to the new build.
+
+## Roaming, Bluetooth attach and PS3 rumble
+
+The MT7902 now ignores missing antenna measurements during AP selection. The build also produces a corrected generic Bluetooth transport for composite adapters. Wired DualShock 3 output is available to HID applications, with an SDL2 BSD backend patch for games. The setup guide includes the optional roaming supplicant, a motor test and verified USB programming of the pad’s Bluetooth host address. [Build, activation and pairing](docs/ROAMING-AND-CONTROLLERS.md)
 
 ## Native RTW88 installation and capabilities
 
