@@ -63,6 +63,25 @@ mt7902_rxdesc_hdr_trans_failed(uint32_t rxd2)
 #define MT7902_PHY_HT_GF            3U
 #define MT7902_PHY_VHT              4U
 
+/* RCPI is in half-dBm steps above -110 dBm. 221..255 are reserved
+ * or unavailable. Ignore measurements from unpopulated receive chains. */
+static inline int
+mt7902_rxdesc_best_rcpi(uint32_t word, unsigned int chains, uint8_t *best)
+{
+	unsigned int i;
+	int strongest = -1;
+
+	for (i = 0; i < chains && i < 4; i++, word >>= 8) {
+		int sample = word & 0xff;
+		if (sample <= 220 && sample > strongest)
+			strongest = sample;
+	}
+	if (strongest < 0)
+		return (0);
+	*best = (uint8_t)strongest;
+	return (1);
+}
+
 struct mt7902_rx_phy {
 	uint8_t rate_idx;
 	uint8_t nss;

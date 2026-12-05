@@ -1,0 +1,36 @@
+--- a/contrib/wpa/src/drivers/driver_bsd.c
++++ b/contrib/wpa/src/drivers/driver_bsd.c
+@@ -1488,6 +1488,8 @@
+ 	 * the reported noise floor. see ieee80211_node.h for details.
+ 	 */
+ 	result->level = sr->isr_rssi / 2 + sr->isr_noise;
++	if (sr->isr_noise < 0 && result->level < 0)
++		result->flags |= WPA_SCAN_LEVEL_DBM;
+ #else
+ 	result->level = sr->isr_rssi;
+ #endif
+--- a/contrib/wpa/wpa_supplicant/events.c
++++ b/contrib/wpa/wpa_supplicant/events.c
+@@ -2251,6 +2251,22 @@
+ 		cur_snr = current_bss->snr;
+ 		cur_est = current_bss->est_throughput;
+ 	}
++
++#ifdef __FreeBSD__
++	/* Keep a usable same-band link through small scan fluctuations.
++	 * Compare like-width APs; preserve a substantially faster candidate. */
++	if ((current_bss->flags & selected->flags & WPA_BSS_LEVEL_DBM) &&
++	    cur_level >= -70 && cur_level < 0 &&
++	    wpas_evaluate_band_score(current_bss->freq) ==
++	    wpas_evaluate_band_score(selected->freq) &&
++	    current_bss->max_cw == selected->max_cw &&
++	    selected->level - cur_level < 6 &&
++	    (u64)selected->est_throughput * 4 <= (u64)cur_est * 5) {
++		wpa_dbg(wpa_s, MSG_DEBUG,
++			"Skip roam - healthy same-band AP within signal margin");
++		return 0;
++	}
++#endif
+ 
+ 	/* Adjust the SNR of BSSes based on the channel width. */
+ 	cur_level += wpas_channel_width_rssi_bump(cur_ies, cur_ie_len,

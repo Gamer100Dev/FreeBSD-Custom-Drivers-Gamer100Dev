@@ -181,6 +181,11 @@ test_descriptor_bit_semantics(void)
 int
 main(void)
 {
+	uint8_t rcpi;
+	assert(mt7902_rxdesc_best_rcpi(0xffff64ffU, 2, &rcpi) && rcpi == 100);
+	assert(mt7902_rxdesc_best_rcpi(0xff806450U, 2, &rcpi) && rcpi == 100);
+	assert(!mt7902_rxdesc_best_rcpi(0x0000ddffU, 2, &rcpi));
+	assert(mt7902_rxdesc_best_rcpi(0xffffff00U, 1, &rcpi) && rcpi == 0);
 	test_base_layout();
 	test_all_optional_groups();
 	test_truncated_groups();

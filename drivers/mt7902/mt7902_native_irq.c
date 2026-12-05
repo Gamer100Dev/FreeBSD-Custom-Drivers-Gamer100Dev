@@ -352,12 +352,15 @@ mt7902_rx_data_frame(struct mt7902_softc *sc, const uint8_t *data,
 	if ((rxd1 & MT7902_RXD1_GROUP_3) != 0) {
 		phy_valid = mt7902_rxdesc_decode_phy(
 		    le32dec(data + rx_layout.group3_offset), &rxphy) == 0;
-		rcpi_word = le32dec(data + rx_layout.group3_offset + 4);
-		rcpi = rcpi_word & 0xff;  /* PRXV RCPI0 */
-		rcpi_valid = true;
-		if ((rxd1 & MT7902_RXD1_GROUP_5) != 0) {
+		if (rx_layout.group5_rcpi_offset != 0) {
 			rcpi_word = le32dec(data + rx_layout.group5_rcpi_offset);
-			rcpi = rcpi_word & 0xff;
+			rcpi_valid = mt7902_rxdesc_best_rcpi(rcpi_word,
+			    sc->nic_caps.phy.nss, &rcpi);
+		}
+		if (!rcpi_valid) {
+			rcpi_word = le32dec(data + rx_layout.group3_offset + 4);
+			rcpi_valid = mt7902_rxdesc_best_rcpi(rcpi_word,
+			    sc->nic_caps.phy.nss, &rcpi);
 		}
 	}
 	frame_len = dma_len - offset;
@@ -515,7 +518,7 @@ mt7902_rx_data_frame(struct mt7902_softc *sc, const uint8_t *data,
 		 * Without the factor of two scan RSSI is understated by about 15 dB
 		 * on typical 5 GHz signals, which can distort BSS selection.
 		 */
-		rxs.c_rssi = (int8_t)MIN((rssi - noise) * 2, INT8_MAX);
+		rxs.c_rssi = (int8_t)MAX(0, MIN((int)rcpi - 220 - noise * 2, INT8_MAX));
 	}
 	if (rxd1 & (1U << 27))
 		rxs.c_pktflags |= IEEE80211_RX_F_FAIL_FCSCRC;
