@@ -73,6 +73,8 @@
 #define MT7902_RX_BUF_SIZE	4096
 #define MT7902_PAGE_SIZE	2048
 
+#define MT7902_WFDMA_RX_EN	(1U << 2)
+#define MT7902_WFDMA_TX_EN	(1U << 0)
 #define MT7902_WFDMA0_BASE		0xd4000
 #define MT7902_REG_WFDMA_INT_STA	(MT7902_WFDMA0_BASE + 0x200)
 #define MT7902_REG_WFDMA_INT_EN	(MT7902_WFDMA0_BASE + 0x204)
@@ -311,6 +313,7 @@ struct mt7902_softc {
 	device_t		dev;
 	struct mtx		mtx;
 	struct mtx		reg_mtx;
+	bool			shutdown_closed; /* reg_mtx: terminal PCI/MMIO gate */
 	struct sx		mcu_sx;
 	bool			mcu_sx_initialized;
 	struct resource		*mem;
@@ -347,6 +350,7 @@ struct mt7902_softc {
 	struct taskqueue	*tx_tq;
 	struct mtx		irq_mtx;
 	struct cv		mcu_cv;
+	u_int			mcu_users; /* mtx: commands referencing DMA rings */
 	struct mt7902_ring	tx_data[MT7902_TX_DATA_QUEUES];
 	struct mt7902_ring	tx_mcu;
 	struct mt7902_ring	tx_fwdl;
@@ -510,6 +514,8 @@ int mt7902_sysctl_init(struct mt7902_softc *);
 int mt7902_set_channel(struct mt7902_softc *, struct ieee80211_channel *);
 void mt7902_tx_task(void *, int);
 void mt7902_tx_reclaim(struct mt7902_softc *);
+void mt7902_quiesce_locked(struct mt7902_softc *);
+int mt7902_enable_busmaster(struct mt7902_softc *);
 void mt7902_tx_pending_drain(struct mt7902_softc *);
 
 #endif

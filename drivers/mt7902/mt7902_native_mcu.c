@@ -138,7 +138,11 @@ mt7902_tx_submit(struct mt7902_softc *sc, struct mt7902_ring *ring,
 	if (len == 0 || len > ring->buf[0].len || len > MT7902_DMA_LEN_MASK)
 		return (EINVAL);
 	mtx_lock(&sc->mtx);
-	if (sc->dying || ring->queued >= ring->ndesc - 1) {
+	if (sc->dying || sc->irq_quiescing) {
+		mtx_unlock(&sc->mtx);
+		return (ENXIO);
+	}
+	if (ring->queued >= ring->ndesc - 1) {
 		mtx_unlock(&sc->mtx);
 		return (EBUSY);
 	}
@@ -203,7 +207,7 @@ mt7902_tx_submit(struct mt7902_softc *sc, struct mt7902_ring *ring,
 }
 
 static int
-mt7902_mcu_send_core(struct mt7902_softc *sc, uint32_t command,
+mt7902_mcu_command(struct mt7902_softc *sc, uint32_t command,
 	const void *payload, size_t len, bool wait_response, void *response,
 	size_t *response_len)
 {
@@ -237,6 +241,13 @@ mt7902_mcu_send_core(struct mt7902_softc *sc, uint32_t command,
 	if (wait_response)
 		sx_xlock(&sc->mcu_sx);
 	mtx_lock(&sc->mtx);
+	if (sc->dying || sc->irq_quiescing) {
+		mtx_unlock(&sc->mtx);
+		if (wait_response)
+			sx_xunlock(&sc->mcu_sx);
+		free(packet, M_DEVBUF);
+		return (ENXIO);
+	}
 	seq = (++sc->mcu_seq) & 0x0f;
 	if (seq == 0)
 		seq = (++sc->mcu_seq) & 0x0f;
@@ -370,6 +381,32 @@ mt7902_mcu_send_core(struct mt7902_softc *sc, uint32_t command,
 	}
 	mtx_unlock(&sc->mtx);
 	sx_xunlock(&sc->mcu_sx);
+	return (error);
+}
+
+/* Pin the command rings through descriptor polling and timeout diagnostics. */
+static int
+mt7902_mcu_send_core(struct mt7902_softc *sc, uint32_t command,
+    const void *payload, size_t len, bool wait_response, void *response,
+    size_t *response_len)
+{
+	int error;
+
+	if (sc == NULL)
+		return (EINVAL);
+	mtx_lock(&sc->mtx);
+	if (sc->dying || sc->irq_quiescing) {
+		mtx_unlock(&sc->mtx);
+		return (ENXIO);
+	}
+	sc->mcu_users++;
+	mtx_unlock(&sc->mtx);
+	error = mt7902_mcu_command(sc, command, payload, len, wait_response,
+	    response, response_len);
+	mtx_lock(&sc->mtx);
+	if (--sc->mcu_users == 0 && sc->irq_quiescing)
+		cv_broadcast(&sc->mcu_cv);
+	mtx_unlock(&sc->mtx);
 	return (error);
 }
 
@@ -1494,7 +1531,9 @@ mt7902_fw_boot(struct mt7902_softc *sc)
 		goto fail;
 	}
 	/* dma_stop may disable bus mastering after a stuck WFDMA engine. */
-	pci_enable_busmaster(sc->dev);
+	error = mt7902_enable_busmaster(sc);
+	if (error != 0)
+		goto fail;
 	error = mt7902_pci_power_on(sc);
 	if (error != 0)
 		goto fail;

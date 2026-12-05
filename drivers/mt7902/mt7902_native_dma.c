@@ -22,10 +22,8 @@
 #define MT7902_RING_STRIDE	0x10
 #define MT7902_TX_RING_REG(q)	(0x54000300 + (q) * MT7902_RING_STRIDE)
 #define MT7902_RX_RING_REG(q)	(0x54000500 + (q) * MT7902_RING_STRIDE)
-#define MT7902_WFDMA_RX_EN	(1U << 2)
 #define MT7902_WFDMA_TX_BUSY	(1U << 1)
 #define MT7902_WFDMA_RX_BUSY	(1U << 3)
-#define MT7902_WFDMA_TX_EN	(1U << 0)
 #define MT7902_WFDMA_TX_WB	(1U << 6)
 #define MT7902_WFDMA_RX_WB	(1U << 13)
 #define MT7902_WFDMA_DMA_SIZE	(3U << 4)
@@ -375,6 +373,12 @@ void
 mt7902_dma_stop(struct mt7902_softc *sc)
 {
 	int i, error;
+
+	mtx_lock(&sc->mtx);
+	mt7902_quiesce_locked(sc);
+	while (sc->mcu_users != 0)
+		cv_wait(&sc->mcu_cv, &sc->mtx);
+	mtx_unlock(&sc->mtx);
 
 	if (sc->mem != NULL) {
 		mt7902_write(sc, MT7902_REG_WFDMA_INT_EN, 0);

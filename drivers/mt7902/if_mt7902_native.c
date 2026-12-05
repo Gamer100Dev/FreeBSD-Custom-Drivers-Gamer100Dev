@@ -201,7 +201,7 @@ mt7902_read(struct mt7902_softc *sc, bus_size_t reg)
 	if (sc->mem == NULL)
 		return (0xffffffff);
 	mtx_lock(&sc->reg_mtx);
-	if (mt7902_reg_offset(sc, reg, &offset) != 0 ||
+	if (sc->shutdown_closed || mt7902_reg_offset(sc, reg, &offset) != 0 ||
 	    offset + sizeof(uint32_t) > rman_get_size(sc->mem))
 		value = 0xffffffff;
 	else
@@ -218,7 +218,7 @@ mt7902_write(struct mt7902_softc *sc, bus_size_t reg, uint32_t value)
 	if (sc->mem == NULL)
 		return;
 	mtx_lock(&sc->reg_mtx);
-	if (mt7902_reg_offset(sc, reg, &offset) == 0 &&
+	if (!sc->shutdown_closed && mt7902_reg_offset(sc, reg, &offset) == 0 &&
 	    offset + sizeof(uint32_t) <= rman_get_size(sc->mem))
 		bus_write_4(sc->mem, offset, value);
 	mtx_unlock(&sc->reg_mtx);
@@ -238,6 +238,18 @@ mt7902_wait(struct mt7902_softc *sc, bus_size_t reg, uint32_t mask,
 	return (ETIMEDOUT);
 }
 
+/* A firmware restart in progress must not re-enable DMA after shutdown. */
+int
+mt7902_enable_busmaster(struct mt7902_softc *sc)
+{
+	int error;
+
+	mtx_lock(&sc->reg_mtx);
+	error = sc->shutdown_closed ? ENXIO : pci_enable_busmaster(sc->dev);
+	mtx_unlock(&sc->reg_mtx);
+	return (error);
+}
+
 static int
 mt7902_attach(device_t dev)
 {
@@ -255,9 +267,12 @@ mt7902_attach(device_t dev)
 	sx_init(&sc->mcu_sx, "mt7902 MCU command serialization");
 	sc->mcu_sx_initialized = true;
 	cv_init(&sc->mcu_cv, "mt7902 MCU response");
+	sc->irq_quiescing = true;
 
 	/* Enable memory decoding and bus mastering before mapping the BAR. */
-	pci_enable_busmaster(dev);
+	error = mt7902_enable_busmaster(sc);
+	if (error != 0)
+		goto fail;
 	device_printf(dev,
 	    "PCI cmd/status=%04x:%04x BAR0=%08x:%08x BAR2=%08x:%08x\n",
 	    pci_read_config(dev, PCIR_COMMAND, 2),
@@ -463,7 +478,6 @@ mt7902_resume(device_t dev)
 	mtx_unlock(&sc->mtx);
 
 	if (was_started) {
-		pci_enable_busmaster(dev);
 		error = mt7902_fw_boot(sc);
 		if (error != 0) {
 			mtx_lock(&sc->mtx);
@@ -488,10 +502,61 @@ mt7902_resume(device_t dev)
 	return (0);
 }
 
+/*
+ * Final newbus shutdown runs while the module framework holds Giant.
+ * Leave ring storage and taskqueues intact. No firmware response, worker
+ * drain, interrupt teardown or fresh allocation is needed to stop PCI DMA.
+ */
+static int
+mt7902_shutdown(device_t dev)
+{
+	struct mt7902_softc *sc = device_get_softc(dev);
+	uint32_t cfg;
+	uint16_t command;
+
+	mtx_lock(&sc->mtx);
+	sc->dying = true;
+	mt7902_quiesce_locked(sc);
+	mtx_unlock(&sc->mtx);
+
+	mtx_lock(&sc->reg_mtx);
+	if (sc->shutdown_closed) {
+		mtx_unlock(&sc->reg_mtx);
+		return (0);
+	}
+	sc->shutdown_closed = true;
+	command = pci_read_config(dev, PCIR_COMMAND, 2);
+	if (command != 0xffff && (command & PCIM_CMD_MEMEN) != 0 &&
+	    pci_get_powerstate(dev) == PCI_POWERSTATE_D0 && sc->mem != NULL &&
+	    rman_get_size(sc->mem) >= MT7902_REG_BAR_MIN) {
+		/* These three registers are direct BAR0 offsets on MT7902. */
+		bus_write_4(sc->mem, MT7902_REG_PCIE_MAC_INT_ENABLE, 0);
+		bus_write_4(sc->mem, MT7902_REG_WFDMA_INT_EN, 0);
+		cfg = bus_read_4(sc->mem, MT7902_REG_WFDMA_GLO_CFG);
+		if (cfg != 0xffffffff) {
+			bus_write_4(sc->mem, MT7902_REG_WFDMA_GLO_CFG,
+			    cfg & ~(MT7902_WFDMA_TX_EN | MT7902_WFDMA_RX_EN));
+			(void)bus_read_4(sc->mem, MT7902_REG_WFDMA_GLO_CFG);
+		}
+	}
+	/* Outstanding writes may finish into still-mapped ring storage. */
+	if (command != 0xffff) {
+		pci_disable_busmaster(dev);
+		command = pci_read_config(dev, PCIR_COMMAND, 2);
+	}
+	mtx_unlock(&sc->reg_mtx);
+	if (command != 0xffff && (command & PCIM_CMD_BUSMASTEREN) != 0)
+		device_printf(dev, "shutdown: PCI bus mastering is still enabled\n");
+	else if (bootverbose)
+		device_printf(dev, "shutdown complete (PCI command 0x%04x)\n", command);
+	return (0);
+}
+
 static device_method_t mt7902_methods[] = {
 	DEVMETHOD(device_probe, mt7902_probe),
 	DEVMETHOD(device_attach, mt7902_attach),
 	DEVMETHOD(device_detach, mt7902_detach),
+	DEVMETHOD(device_shutdown, mt7902_shutdown),
 	DEVMETHOD(device_suspend, mt7902_suspend),
 	DEVMETHOD(device_resume, mt7902_resume),
 	DEVMETHOD_END

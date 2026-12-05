@@ -1249,6 +1249,10 @@ mt7902_irq_setup(struct mt7902_softc *sc)
 		return (error);
 	}
 	mtx_lock(&sc->mtx);
+	if (sc->dying) {
+		mtx_unlock(&sc->mtx);
+		return (ENXIO);
+	}
 	sc->irq_quiescing = false;
 	mtx_unlock(&sc->mtx);
 	mt7902_write(sc, MT7902_REG_WFDMA_INT_STA, 0xffffffff);
@@ -1257,11 +1261,24 @@ mt7902_irq_setup(struct mt7902_softc *sc)
 	return (0);
 }
 
+/* Close admission and release a response waiter before masking its IRQ. */
+void
+mt7902_quiesce_locked(struct mt7902_softc *sc)
+{
+	mtx_assert(&sc->mtx, MA_OWNED);
+	sc->irq_quiescing = true;
+	if (sc->mcu_waiting) {
+		sc->mcu_error = ENXIO;
+		sc->mcu_waiting = 0;
+		cv_broadcast(&sc->mcu_cv);
+	}
+}
+
 void
 mt7902_irq_teardown(struct mt7902_softc *sc)
 {
 	mtx_lock(&sc->mtx);
-	sc->irq_quiescing = true;
+	mt7902_quiesce_locked(sc);
 	mtx_unlock(&sc->mtx);
 	if (sc->mem != NULL) {
 		mt7902_write(sc, MT7902_REG_WFDMA_INT_EN, 0);
