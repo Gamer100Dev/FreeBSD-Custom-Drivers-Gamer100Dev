@@ -1,0 +1,86 @@
+--- a/src/joystick/bsd/SDL_bsdjoystick.c
++++ b/src/joystick/bsd/SDL_bsdjoystick.c
+@@ -154,6 +154,9 @@
+ struct joystick_hwdata
+ {
+     int fd;
++#ifdef __FreeBSD__
++    int ds3_output_fd;
++#endif
+     enum
+     {
+         BSDJOY_UHID, /* uhid(4) */
+@@ -247,6 +250,11 @@
+             hid_dispose_report_desc(hw->repdesc);
+         }
+     }
++#ifdef __FreeBSD__
++    if (hw->ds3_output_fd >= 0) {
++        close(hw->ds3_output_fd);
++    }
++#endif
+     close(hw->fd);
+     SDL_free(hw);
+ }
+@@ -275,6 +283,9 @@
+         return NULL;
+     }
+     hw->fd = fd;
++#ifdef __FreeBSD__
++    hw->ds3_output_fd = -1;
++#endif
+ 
+ #ifdef SUPPORT_JOY_GAMEPORT
+     if (SDL_strncmp(path, "/dev/joy", 8) == 0) {
+@@ -598,6 +609,15 @@
+         return -1;
+     }
+ 
++#ifdef __FreeBSD__
++    if (hw->type == BSDJOY_UHID && hid_report_size(hw->repdesc, hid_output, 1) == 49) {
++        struct usb_device_info di;
++        if (ioctl(hw->fd, USB_GET_DEVICEINFO, &di) == 0 &&
++            di.udi_vendorNo == 0x054c && di.udi_productNo == 0x0268) {
++            hw->ds3_output_fd = open(item->path, O_WRONLY | O_CLOEXEC);
++        }
++    }
++#endif
+     joy->instance_id = item->device_instance;
+     joy->hwdata = hw;
+     joy->naxes = hw->naxes;
+@@ -817,6 +837,23 @@
+ 
+ static int BSD_JoystickRumble(SDL_Joystick *joystick, Uint16 low_frequency_rumble, Uint16 high_frequency_rumble)
+ {
++#ifdef __FreeBSD__
++    if (joystick->hwdata->ds3_output_fd >= 0) {
++        struct usb_gen_descriptor ugd;
++        Uint8 effects[49] = { 1, 0, 0xff, 0, 0xff, 0 };
++        effects[3] = high_frequency_rumble ? 1 : 0;
++        effects[5] = (Uint8)(low_frequency_rumble >> 8);
++        effects[10] = 2; /* Player 1 LED */
++        SDL_zero(ugd);
++        ugd.ugd_data = effects;
++        ugd.ugd_maxlen = sizeof(effects);
++        ugd.ugd_report_type = UHID_OUTPUT_REPORT;
++        if (ioctl(joystick->hwdata->ds3_output_fd, USB_SET_REPORT, &ugd) < 0) {
++            return SDL_SetError("DualShock 3 output: %s", strerror(errno));
++        }
++        return 0;
++    }
++#endif
+     return SDL_Unsupported();
+ }
+ 
+@@ -832,6 +869,11 @@
+ 
+ static Uint32 BSD_JoystickGetCapabilities(SDL_Joystick *joystick)
+ {
++#ifdef __FreeBSD__
++    if (joystick->hwdata->ds3_output_fd >= 0) {
++        return SDL_JOYCAP_RUMBLE;
++    }
++#endif
+     return 0;
+ }
+ 

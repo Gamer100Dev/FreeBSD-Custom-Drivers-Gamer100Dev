@@ -32,7 +32,8 @@ struct usb_ctl_request;
 #define PS3_MIN_REPORT_LEN   22
 
 #define PS3_XFER_IN          0
-#define PS3_XFER_COUNT       1
+#define PS3_XFER_OUT         1
+#define PS3_XFER_COUNT       2
 
 #define PS3_RPT_ID           0x01
 
@@ -82,12 +83,12 @@ struct ps3_softc {
 	uint8_t sc_last_report[PS3_REPORT_LENGTH];
 
 	int sc_have_prev;
+	bool sc_detaching;
 
 	uint16_t sc_uhid_isize;
-	uint16_t sc_uhid_osize;
-	uint16_t sc_uhid_fsize;
 };
 
+static usb_callback_t ps3_output_callback;
 static int ps3_probe(device_t dev);
 static int ps3_attach(device_t dev);
 static int ps3_detach(device_t dev);
@@ -165,7 +166,14 @@ static const struct usb_config ps3_config[PS3_XFER_COUNT] = {
 		.callback = ps3_intr_callback,
 		.timeout = 0,
 	},
-
+	[PS3_XFER_OUT] = {
+		.type = UE_CONTROL,
+		.endpoint = 0,
+		.direction = UE_DIR_ANY,
+		.bufsize = sizeof(struct usb_device_request) + PS3_REPORT_LENGTH,
+		.callback = ps3_output_callback,
+		.timeout = 1000,
+	},
 };
 
 static device_method_t ps3_methods[] = {
@@ -240,8 +248,9 @@ ps3_uhid_open(
 
 	sc = usb_fifo_softc(fifo);
 
-	if (!(fflags & FREAD))
-		return (0);
+	if (fflags & FWRITE)
+		return (usb_fifo_alloc_buffer(fifo, PS3_REPORT_LENGTH + 1,
+		    PS3_UHID_FIFO_COUNT) ? ENOMEM : 0);
 
 	if (usb_fifo_alloc_buffer(
 	    fifo,
@@ -255,10 +264,9 @@ ps3_uhid_open(
 static void
 ps3_uhid_close(
     struct usb_fifo *fifo,
-    int fflags)
+    int fflags __unused)
 {
-	if (fflags & FREAD)
-		usb_fifo_free_buffer(fifo);
+	usb_fifo_free_buffer(fifo);
 }
 
 static void
@@ -276,12 +284,58 @@ static void
 ps3_uhid_start_write(
     struct usb_fifo *fifo)
 {
+	struct ps3_softc *sc = usb_fifo_softc(fifo);
+
+	if (sc->sc_detaching) {
+		usb_fifo_get_data_error(fifo);
+		return;
+	}
+	usbd_transfer_start(sc->sc_xfer[PS3_XFER_OUT]);
 }
 
 static void
 ps3_uhid_stop_write(
     struct usb_fifo *fifo)
 {
+	struct ps3_softc *sc = usb_fifo_softc(fifo);
+	usbd_transfer_stop(sc->sc_xfer[PS3_XFER_OUT]);
+}
+
+/* The report ID goes in wValue. Sony omits it from the USB data stage. */
+static void
+ps3_output_callback(struct usb_xfer *xfer, usb_error_t error)
+{
+	struct ps3_softc *sc = usbd_xfer_softc(xfer);
+	struct usb_fifo *fifo = sc->sc_fifo.fp[USB_FIFO_TX];
+	struct usb_device_request req;
+	uint8_t report[PS3_REPORT_LENGTH + 1];
+	usb_size_t len;
+
+	switch (USB_GET_STATE(xfer)) {
+	case USB_ST_SETUP:
+	case USB_ST_TRANSFERRED:
+		if (!usb_fifo_get_data_linear(fifo, report, sizeof(report), &len, 1))
+			return;
+		if (len != PS3_REPORT_LENGTH || report[0] != PS3_RPT_ID)
+			break;
+		req.bmRequestType = UT_WRITE_CLASS_INTERFACE;
+		req.bRequest = UR_SET_REPORT;
+		USETW2(req.wValue, UHID_OUTPUT_REPORT, PS3_RPT_ID);
+		USETW(req.wIndex, PS3_INTERFACE);
+		USETW(req.wLength, len - 1);
+		usbd_copy_in(usbd_xfer_get_frame(xfer, 0), 0, &req, sizeof(req));
+		usbd_copy_in(usbd_xfer_get_frame(xfer, 1), 0, report + 1, len - 1);
+		usbd_xfer_set_frame_len(xfer, 0, sizeof(req));
+		usbd_xfer_set_frame_len(xfer, 1, len - 1);
+		usbd_xfer_set_frames(xfer, 2);
+		usbd_transfer_submit(xfer);
+		return;
+	default:
+		if (error == USB_ERR_CANCELLED)
+			return;
+		break;
+	}
+	usb_fifo_get_data_error(fifo);
 }
 
 static int
@@ -354,12 +408,6 @@ ps3_uhid_ioctl(
 
 		return (0);
 
-	case USB_SET_REPORT:
-		if (!(fflags & FWRITE))
-			return (EPERM);
-
-		return (ENOTSUP);
-
 	default:
 		return (ENOIOCTL);
 	}
@@ -372,12 +420,36 @@ ps3_uhid_ioctl_post(
     void *addr,
     int fflags)
 {
-	if (cmd == USB_GET_DEVICEINFO)
-		return ugen_fill_deviceinfo(
-		    fifo,
-		    addr);
+	struct ps3_softc *sc = usb_fifo_softc(fifo);
+	struct usb_gen_descriptor *ugd;
+	uint8_t report[PS3_REPORT_LENGTH];
 
-	return (ENOIOCTL);
+	switch (cmd) {
+	case USB_GET_DEVICEINFO:
+		return (ugen_fill_deviceinfo(fifo, addr));
+	case USB_SET_REPORT:
+		ugd = addr;
+		if (!(fflags & FWRITE))
+			return (EPERM);
+
+		if (ugd->ugd_report_type != UHID_OUTPUT_REPORT)
+			return (ENOTSUP);
+		if (ugd->ugd_maxlen != sizeof(report))
+			return (EINVAL);
+		if (copyin(ugd->ugd_data, report, sizeof(report)) != 0)
+			return (EFAULT);
+		if (report[0] != PS3_RPT_ID)
+			return (EINVAL);
+		if (usbd_req_set_report(sc->sc_udev, NULL, report + 1,
+		    sizeof(report) - 1, PS3_INTERFACE, UHID_OUTPUT_REPORT,
+		    PS3_RPT_ID) != USB_ERR_NORMAL_COMPLETION)
+			return (EIO);
+		ugd->ugd_actlen = sizeof(report);
+		return (0);
+
+	default:
+		return (ENOIOCTL);
+	}
 }
 
 static int
@@ -422,8 +494,6 @@ ps3_attach(device_t dev)
 	sc->sc_last_report[PS3_RIGHT_X] = 128;
 	sc->sc_last_report[PS3_RIGHT_Y] = 128;
 	sc->sc_uhid_isize = PS3_REPORT_LENGTH;
-	sc->sc_uhid_osize = 0;
-	sc->sc_uhid_fsize = 0;
 
 	sc->sc_evdev = evdev_alloc();
 
@@ -593,6 +663,23 @@ ps3_attach(device_t dev)
 		return (error);
 	}
 
+	error = usbd_transfer_setup(
+	    sc->sc_udev,
+	    &uaa->info.bIfaceIndex,
+	    sc->sc_xfer,
+	    ps3_config,
+	    PS3_XFER_COUNT,
+	    sc,
+	    &sc->sc_mtx);
+
+	if (error != 0) {
+		evdev_unregister(sc->sc_evdev);
+		evdev_free(sc->sc_evdev);
+		sc->sc_evdev = NULL;
+		mtx_destroy(&sc->sc_mtx);
+		return (error);
+	}
+
 	error = usb_fifo_attach(
 	    sc->sc_udev,
 	    sc,
@@ -604,27 +691,10 @@ ps3_attach(device_t dev)
 	    uaa->info.bIfaceIndex,
 	    UID_ROOT,
 	    GID_OPERATOR,
-	    0644);
+	    0664);
 
 	if (error != 0) {
-		evdev_unregister(sc->sc_evdev);
-		evdev_free(sc->sc_evdev);
-		sc->sc_evdev = NULL;
-		mtx_destroy(&sc->sc_mtx);
-		return (error);
-	}
-
-	error = usbd_transfer_setup(
-	    sc->sc_udev,
-	    &uaa->info.bIfaceIndex,
-	    sc->sc_xfer,
-	    ps3_config,
-	    PS3_XFER_COUNT,
-	    sc,
-	    &sc->sc_mtx);
-
-	if (error != 0) {
-		usb_fifo_detach(&sc->sc_fifo);
+		usbd_transfer_unsetup(sc->sc_xfer, PS3_XFER_COUNT);
 		evdev_unregister(sc->sc_evdev);
 		evdev_free(sc->sc_evdev);
 		sc->sc_evdev = NULL;
@@ -648,6 +718,9 @@ ps3_detach(device_t dev)
 
 	sc = device_get_softc(dev);
 
+	mtx_lock(&sc->sc_mtx);
+	sc->sc_detaching = true;
+	mtx_unlock(&sc->sc_mtx);
 	usbd_transfer_unsetup(
 	    sc->sc_xfer,
 	    PS3_XFER_COUNT);

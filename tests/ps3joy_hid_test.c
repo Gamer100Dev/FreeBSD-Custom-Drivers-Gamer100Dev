@@ -21,6 +21,7 @@ main(void)
 	rd = hid_use_report_desc(desc, sizeof(desc));
 	assert(rd != NULL);
 	assert(hid_report_size(rd, hid_input, 1) == sizeof(report));
+	assert(hid_report_size(rd, hid_output, 1) == sizeof(report));
 	for (i = 0; i < 6; i++) {
 		report[axis_byte[i]] = 151 + i;
 		assert(hid_locate(rd, 0x10000 | axis_usage[i], hid_input, &item, 1));
