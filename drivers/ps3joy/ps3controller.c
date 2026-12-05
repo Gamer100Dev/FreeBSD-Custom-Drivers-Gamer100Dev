@@ -79,7 +79,6 @@ struct ps3_softc {
 	struct usb_fifo_sc sc_fifo;
 	struct mtx sc_mtx;
 
-	uint8_t sc_prev[PS3_REPORT_SIZE];
 	uint8_t sc_last_report[PS3_REPORT_LENGTH];
 
 	int sc_have_prev;
@@ -417,6 +416,11 @@ ps3_attach(device_t dev)
 		device_printf(dev, "Sixaxis input activation: %s\n",
 		    usbd_errstr(usb_error));
 	sc->sc_last_report[0] = PS3_RPT_ID;
+	/* GET_REPORT may precede the first interrupt transfer. */
+	sc->sc_last_report[PS3_LEFT_X] = 128;
+	sc->sc_last_report[PS3_LEFT_Y] = 128;
+	sc->sc_last_report[PS3_RIGHT_X] = 128;
+	sc->sc_last_report[PS3_RIGHT_Y] = 128;
 	sc->sc_uhid_isize = PS3_REPORT_LENGTH;
 	sc->sc_uhid_osize = 0;
 	sc->sc_uhid_fsize = 0;
@@ -673,7 +677,7 @@ ps3_intr_callback(
 {
 	struct ps3_softc *sc;
 	struct usb_page_cache *pc;
-	uint8_t buf[PS3_REPORT_SIZE];
+	uint8_t buf[PS3_REPORT_LENGTH];
 	int actlen;
 	int i;
 
@@ -734,17 +738,10 @@ ps3_intr_callback(
 		    pc,
 		    0,
 		    buf,
-		    MIN(
-		        actlen,
-		        PS3_REPORT_SIZE));
+		    MIN((size_t)actlen, sizeof(buf)));
 
 		if (buf[0] != PS3_RPT_ID)
 			goto submit;
-
-		memcpy(
-		    sc->sc_last_report,
-		    buf,
-		    PS3_REPORT_LENGTH);
 
 		if (sc->sc_fifo.fp[USB_FIFO_RX] != NULL &&
 		    usb_fifo_put_bytes_max(
@@ -752,7 +749,7 @@ ps3_intr_callback(
 		    PS3_REPORT_LENGTH) {
 			usb_fifo_put_data_linear(
 			    sc->sc_fifo.fp[USB_FIFO_RX],
-			    sc->sc_last_report,
+			    buf,
 			    PS3_REPORT_LENGTH,
 			    1);
 		}
@@ -767,7 +764,7 @@ ps3_intr_callback(
 
 			if (sc->sc_have_prev)
 				prev =
-				    (sc->sc_prev[PS3_BUTTONS_1] &
+				    (sc->sc_last_report[PS3_BUTTONS_1] &
 				    dpad_map[i].mask) != 0;
 			else
 				prev = -1;
@@ -789,7 +786,7 @@ ps3_intr_callback(
 
 			if (sc->sc_have_prev)
 				prev =
-				    (sc->sc_prev[PS3_BUTTONS_2] &
+				    (sc->sc_last_report[PS3_BUTTONS_2] &
 				    button_map[i].mask) != 0;
 			else
 				prev = -1;
@@ -811,7 +808,7 @@ ps3_intr_callback(
 
 			if (sc->sc_have_prev)
 				prev =
-				    (sc->sc_prev[PS3_BUTTONS_3] &
+				    (sc->sc_last_report[PS3_BUTTONS_3] &
 				    PS3_BTN_PS) != 0;
 			else
 				prev = -1;
@@ -825,7 +822,7 @@ ps3_intr_callback(
 
 		if (!sc->sc_have_prev ||
 		    buf[PS3_LEFT_X] !=
-		    sc->sc_prev[PS3_LEFT_X])
+		    sc->sc_last_report[PS3_LEFT_X])
 			evdev_push_abs(
 			    sc->sc_evdev,
 			    ABS_X,
@@ -833,7 +830,7 @@ ps3_intr_callback(
 
 		if (!sc->sc_have_prev ||
 		    buf[PS3_LEFT_Y] !=
-		    sc->sc_prev[PS3_LEFT_Y])
+		    sc->sc_last_report[PS3_LEFT_Y])
 			evdev_push_abs(
 			    sc->sc_evdev,
 			    ABS_Y,
@@ -841,7 +838,7 @@ ps3_intr_callback(
 
 		if (!sc->sc_have_prev ||
 		    buf[PS3_RIGHT_X] !=
-		    sc->sc_prev[PS3_RIGHT_X])
+		    sc->sc_last_report[PS3_RIGHT_X])
 			evdev_push_abs(
 			    sc->sc_evdev,
 			    ABS_RX,
@@ -849,7 +846,7 @@ ps3_intr_callback(
 
 		if (!sc->sc_have_prev ||
 		    buf[PS3_RIGHT_Y] !=
-		    sc->sc_prev[PS3_RIGHT_Y])
+		    sc->sc_last_report[PS3_RIGHT_Y])
 			evdev_push_abs(
 			    sc->sc_evdev,
 			    ABS_RY,
@@ -857,7 +854,7 @@ ps3_intr_callback(
 
 		if (!sc->sc_have_prev ||
 		    buf[PS3_L2_OFFSET] !=
-		    sc->sc_prev[PS3_L2_OFFSET])
+		    sc->sc_last_report[PS3_L2_OFFSET])
 			evdev_push_abs(
 			    sc->sc_evdev,
 			    ABS_Z,
@@ -865,7 +862,7 @@ ps3_intr_callback(
 
 		if (!sc->sc_have_prev ||
 		    buf[PS3_R2_OFFSET] !=
-		    sc->sc_prev[PS3_R2_OFFSET])
+		    sc->sc_last_report[PS3_R2_OFFSET])
 			evdev_push_abs(
 			    sc->sc_evdev,
 			    ABS_RZ,
@@ -873,10 +870,7 @@ ps3_intr_callback(
 
 		evdev_sync(sc->sc_evdev);
 
-		memcpy(
-		    sc->sc_prev,
-		    buf,
-		    PS3_REPORT_SIZE);
+		memcpy(sc->sc_last_report, buf, sizeof(buf));
 
 		sc->sc_have_prev = 1;
 
