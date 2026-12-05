@@ -1,72 +1,53 @@
 # FreeBSD Custom Drivers — Gamer100Dev
 
-## Driver sources
+FreeBSD kernel drivers for MediaTek MT7902 Wi-Fi and Bluetooth, Realtek RTL8822BU USB Wi-Fi, and wired Sony Sixaxis/DualShock 3 controllers.
 
-| Source | Device and interface | Module |
-| --- | --- | --- |
-| [drivers/mt7902](drivers/mt7902) | MediaTek MT7902 PCIe station/monitor, firmware and WFDMA | `if_mt7902_native` |
-| [drivers/mt7902](drivers/mt7902) | Companion USB Bluetooth firmware bootstrap | `ng_ubt_mt7902` |
-| [drivers/rtw88/native](drivers/rtw88/native) | Realtek RTL8822BU USB, native net80211 | `if_rtw88_native` |
-| [drivers/rtw88/linuxkpi](drivers/rtw88/linuxkpi) | Separate RTW88 LinuxKPI implementation | separate FreeBSD overlay |
-| [drivers/ps3joy](drivers/ps3joy) | Wired Sony Sixaxis/DualShock 3, USB ID 054c:0268 | `ps3joy` |
+## Drivers
 
-The previous source paths remain available as symlinks. Firmware is under
-`firmware/`. Comparison trees are under `vendor/`. See the
-[station and controller validation guide](docs/DRIVER-VALIDATION.md) for
-the failure mechanisms, build instructions, SDL mapping and on-device checks.
+| Device | FreeBSD module | Source | Setup |
+| --- | --- | --- | --- |
+| MediaTek MT7902 PCIe Wi-Fi | `if_mt7902_native` | [MT7902 driver](drivers/mt7902) | [Wi-Fi setup](docs/NATIVE-MT7902-AUTOSTART.md) |
+| MediaTek MT7902 companion USB Bluetooth | `ng_ubt_mt7902` | [Bluetooth firmware bootstrap](drivers/mt7902/ng_ubt_mt7902.c) | [MT7902 driver notes](drivers/mt7902/README.md) |
+| Realtek RTL8822BU USB Wi-Fi (`0bda:b812`) | `if_rtw88_native` | [Native RTW88 driver](drivers/rtw88/native) | [Boot and USB hotplug](docs/NATIVE-RTW88-AUTOSTART.md) |
+| Wired Sony Sixaxis/DualShock 3 (`054c:0268`) | `ps3joy` | [PS3 controller driver](drivers/ps3joy) | [Input checks and SDL2 setup](docs/DRIVER-VALIDATION.md#wired-sony-controller) |
 
-## Native RTW88 driver
+The [RTW88 LinuxKPI implementation](drivers/rtw88/linuxkpi) is also available for comparison. The previous driver paths remain accessible through symlinks.
 
-The default `main` branch contains the native implementation:
+## Wi-Fi recovery and controller input
 
-- Kernel driver: `sys/dev/rtw88_native/`
-- Module build: `sys/modules/rtw88_native/`
-- Linux RTW88 comparison source: `vendor/linux-master/`
-- Current implementation notes: `docs/NATIVE-RTW88-STATUS.md`
-- Boot and USB hotplug setup: `docs/NATIVE-RTW88-AUTOSTART.md`
+[Driver commit `3ae0a13`](https://github.com/Gamer100Dev/FreeBSD-Custom-Drivers-Gamer100Dev/commit/3ae0a132ca0f92b051a45158769c1debd4622222) contains the fixes and the move into `drivers/`.
 
-The driver binds to the RTL8822BU through the FreeBSD USB PNP table and
-provides a native USB transport, firmware download, RTL8822B MAC/PHY
-initialization, RX parsing, TX descriptors, and net80211 station/monitor
-interfaces. Hardware initialization is deferred out of the kernel USB attach
-callback because firmware access requires the root filesystem to be ready.
+- **MT7902** could stop transmitting after 2,047 frames on FreeBSD's amd64 bounce DMA backend. In the kernel regression test, the original driver reclaimed zero descriptors. The fix reclaimed 6,141 across two ring wraps and left the queue empty. [Reclaim test](tests/mt7902_reclaim)
+- **RTL8822BU** can now wait for a busy radio to return to the associated AP's channel after scanning. Voice and video frames use the transmit queue selected by their on-air QoS priority. [RTW88 changes and hardware checks](docs/DRIVER-VALIDATION.md#native-rtl8822bu)
+- **Wired PS3 controllers** now keep delivering evdev input when a raw-HID reader closes. Square and Triangle map to West and North, and both analog triggers are available through raw HID. [SDL2 mapping helper](tools/ps3joy-sdl2.c)
 
-## Build and install
+All four modules built, loaded and unloaded on FreeBSD 15.1-RELEASE amd64 in a VM. The controller checks covered FreeBSD HID decoding and an SDL2 virtual gamepad. Physical Wi-Fi reconnects and controller input on the target PC still need verification. [Recorded results](docs/DRIVER-VALIDATION.md#recorded-results)
 
-On the FreeBSD machine, with a matching FreeBSD source tree:
+## Build on FreeBSD
+
+From the repository root, build against the source tree matching the running kernel. The four modules are written to `build-native/`.
 
 ```sh
-tools/build-native-module.sh
+SRCROOT=/usr/src sh tools/build-native-module.sh
+```
+
+For an existing installation, the [replacement and rollback guide](docs/DRIVER-VALIDATION.md#build-and-switch-an-existing-installation) covers backing up installed modules and switching to the new build.
+
+## Native RTW88 installation and capabilities
+
+For a first installation of the RTL8822BU after building, run:
+
+```sh
 sudo sh tools/install-native-autostart.sh
 ```
 
-The installer places `if_rtw88_native.ko` in `/boot/modules`, installs the
-rc service and devd hotplug rule, and preserves `ifconfig_wlan0="WPA DHCP"`.
-The service creates `wlan0` explicitly on the native `rtw88_nativeN` parent,
-then applies the normal WPA/DHCP configuration. Keep network credentials in
-`/etc/wpa_supplicant.conf`. Reboot after installing a replacement module.
+The installer places `if_rtw88_native.ko` in `/boot/modules` and installs the rc service and devd hotplug rule. The service runs after filesystems are mounted so it can load firmware. It starts the adapter before `netif`, creates `wlan0` on the native `rtw88_nativeN` parent and uses the normal WPA/DHCP configuration. Keep network credentials in `/etc/wpa_supplicant.conf`.
 
-The rc service loads the module after filesystems are mounted and starts
-attached adapters before `netif`; devd handles USB insertion after boot. Once
-installed, a manual `sysctl dev.rtw88_native.0.hw_start=1` should not be
-required.
+The native driver supports station and monitor interfaces. On association it sends the AP's negotiated legacy CCK/OFDM rate mask to firmware for data-rate selection. Management and EAPOL frames retain conservative fixed rates. USB TX aggregation, HT/VHT negotiation, AMPDU, hardware crypto offload and full transmit-status feedback remain open work. [Native RTW88 implementation status](docs/NATIVE-RTW88-STATUS.md)
 
-## Performance and scope
+## Source references
 
-Ordinary data frames now use firmware rate adaptation instead of being
-forced to a fixed 1-Mbps rate. On association, the driver sends the AP's
-negotiated legacy CCK/OFDM rate mask to the RTL8822B firmware using RTW88's
-RA_INFO H2C command. Management and EAPOL frames keep their robust fixed rates.
-
-This is still not feature-equivalent to Linux RTW88. USB TX aggregation,
-HT/VHT MCS rate masks and negotiation, AMPDU, hardware crypto offload, and
-complete TX-rate/status feedback remain follow-up work. Build and runtime
-validation must be performed on the target FreeBSD kernel and adapter; source
-changes alone are not evidence of a successful build or measured speed gain.
-
-## Upstream references
-
-- FreeBSD RTW88 snapshot: `sys/contrib/dev/rtw88/`
-- FreeBSD LinuxKPI source: `sys/compat/linuxkpi/common/`
-- Linux RTW88 comparison source: `vendor/linux-master/`
-- Imported source revisions: `upstream/IMPORT-MANIFEST.md`
+- [Firmware files](firmware)
+- [FreeBSD LinuxKPI compatibility code](sys/compat/linuxkpi/common)
+- [Linux RTW88 comparison source](vendor/linux-master)
+- [Imported source revisions](upstream/IMPORT-MANIFEST.md)
