@@ -1976,7 +1976,6 @@ mt7902_wme_update(struct ieee80211com *ic)
 		uint8_t wmm_idx;
 		uint8_t reserved;
 	} __packed req;
-	static const uint8_t to_aci[WME_NUM_AC] = { 1, 0, 2, 3 };
 	struct wmeParams *wmep;
 	struct mt7902_edca_entry *e;
 	uint32_t cw_min, cw_max;
@@ -1992,7 +1991,7 @@ mt7902_wme_update(struct ieee80211com *ic)
 	req.wmm_idx = 0;
 	for (ac = 0; ac < WME_NUM_AC; ac++) {
 		wmep = &chp.cap_wmeParams[ac];
-		e = &req.edca[to_aci[ac]];
+		e = &req.edca[mt7902_lmac_ac(ac)];
 		cw_min = (1U << MIN(wmep->wmep_logcwmin, 15)) - 1;
 		cw_max = (1U << MIN(wmep->wmep_logcwmax, 15)) - 1;
 		e->cw_min = htole16((uint16_t)cw_min);
@@ -2091,14 +2090,14 @@ mt7902_tx_enqueue(struct mt7902_softc *sc, struct mbuf *m)
 	if (sc == NULL || m == NULL || (m->m_flags & M_PKTHDR) == 0)
 		return (EINVAL);
 	mtx_lock(&sc->mtx);
-	if (sc->dying || sc->suspended || !sc->hw_started ||
+	if (sc->dying || sc->irq_quiescing || sc->suspended || !sc->hw_started ||
 	    !sc->net80211_attached)
 		error = ENETDOWN;
 	else
-		error = mbufq_enqueue(&sc->txq, m);
-	mtx_unlock(&sc->mtx);
+		error = wifi_txq_enqueue(&sc->txq, m, M_WME_GETAC(m));
 	if (error == 0)
 		taskqueue_enqueue(sc->tx_tq, &sc->tx_task);
+	mtx_unlock(&sc->mtx);
 	return (error);
 }
 
@@ -2187,6 +2186,8 @@ mt7902_raw_xmit(struct ieee80211_node *ni, struct mbuf *m,
 		m_freem(m);
 		return (ENOMEM);
 	}
+	if (params != NULL)
+		M_WME_SETAC(m, params->ibp_pri);
 	{
 		int error = mt7902_tx_enqueue(sc, m);
 
@@ -2303,7 +2304,7 @@ mt7902_tx_prepare_crypto_header(struct mbuf **mp, int hdrlen)
 
 static int
 mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
-    struct ieee80211_node *ni, uint32_t *kick_mask)
+    struct ieee80211_node *ni, unsigned int ac, uint32_t *kick_mask)
 {
 	struct mt7902_ring *ring;
 	struct mt7902_dma_desc *desc;
@@ -2334,14 +2335,7 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	has_tx_params = ieee80211_get_xmit_params(m, &tx_params) == 0;
 	noack = has_tx_params &&
 	    (tx_params.ibp_flags & IEEE80211_BPF_NOACK) != 0;
-	/*
-	 * FreeBSD WME order is BE/BK/VI/VO; Connac2 LMAC is reversed.
-	 * MT7902 has one band-0 WFDMA data ring: the AC remains encoded in
-	 * TXD0.QIDX and must not select a separate physical DMA ring.
-	 */
-	queue = 3 - (has_tx_params ? tx_params.ibp_pri : M_WME_GETAC(m));
-	if (queue < 0 || queue >= MT7902_TX_AC_COUNT)
-		return (EINVAL);
+	queue = mt7902_lmac_ac(ac);
 	ring = &sc->tx_data[0];
 	/* Record the pre-encapsulation 802.11 frame for BPF/radiotap users. */
 	if (ni != NULL && ni->ni_chan != NULL &&
@@ -3084,7 +3078,7 @@ mt7902_net80211_attach(struct mt7902_softc *sc)
 	ic->ic_ampdu_rx_start = mt7902_ampdu_rx_start;
 	ic->ic_ampdu_rx_stop = mt7902_ampdu_rx_stop;
 	ieee80211_set_software_ciphers(ic, IEEE80211_CRYPTO_AES_CCM);
-	mbufq_init(&sc->txq, MT7902_TX_RING_SIZE);
+	wifi_txq_init(&sc->txq, MT7902_TX_RING_SIZE);
 	sc->net80211_attached = 1;
 	{
 		int error;
@@ -3138,7 +3132,21 @@ mt7902_tx_pending_drain(struct mt7902_softc *sc)
 {
 	struct ieee80211_node *ni;
 	struct mbuf *m;
+	struct mbufq pending;
 	int i;
+
+	mbufq_init(&pending, MT7902_TX_RING_SIZE);
+	mtx_lock(&sc->mtx);
+	wifi_txq_flush(&sc->txq, &pending);
+	mtx_unlock(&sc->mtx);
+	while ((m = mbufq_dequeue(&pending)) != NULL) {
+		ni = (struct ieee80211_node *)m->m_pkthdr.rcvif;
+		m->m_pkthdr.rcvif = NULL;
+		if (ni != NULL)
+			ieee80211_tx_complete(ni, m, 1);
+		else
+			m_freem(m);
+	}
 
 	for (i = 0; i < MT7902_TX_PENDING_COUNT; i++) {
 		mtx_lock(&sc->mtx);
@@ -3170,6 +3178,7 @@ mt7902_tx_task(void *arg, int pending __unused)
 	struct ieee80211_node *ni;
 	struct mbuf *m;
 	uint32_t kick_mask;
+	unsigned int ac;
 	int error, budget, batch_count;
 	bool blocked, more;
 
@@ -3184,13 +3193,13 @@ mt7902_tx_task(void *arg, int pending __unused)
 			mtx_unlock(&sc->mtx);
 			return;
 		}
-		m = mbufq_dequeue(&sc->txq);
+		m = wifi_txq_take(&sc->txq, &ac);
 		mtx_unlock(&sc->mtx);
 		if (m == NULL)
 			break;
 		ni = (struct ieee80211_node *)m->m_pkthdr.rcvif;
 		m->m_pkthdr.rcvif = NULL;
-		error = mt7902_tx_one(sc, &m, ni, &kick_mask);
+		error = mt7902_tx_one(sc, &m, ni, ac, &kick_mask);
 		if (error == 0 && ++batch_count >= MT7902_TX_BATCH_SIZE) {
 			/* Bound burst queuing so latency does not grow with the full budget. */
 			mt7902_tx_kick_queues(sc, kick_mask);
@@ -3210,11 +3219,14 @@ mt7902_tx_task(void *arg, int pending __unused)
 			/* Preserve the packet; DMA/TX_FREE events will retry the queue. */
 			m->m_pkthdr.rcvif = (void *)ni;
 			mtx_lock(&sc->mtx);
-			mbufq_prepend(&sc->txq, m);
+			wifi_txq_retry(&sc->txq, m, ac);
 			mtx_unlock(&sc->mtx);
 			blocked = true;
 			break;
 		}
+		mtx_lock(&sc->mtx);
+		wifi_txq_finish(&sc->txq);
+		mtx_unlock(&sc->mtx);
 		if (error != 0) {
 			if (ni != NULL)
 				ieee80211_tx_complete(ni, m, 1);
@@ -3227,7 +3239,7 @@ mt7902_tx_task(void *arg, int pending __unused)
 	mt7902_tx_kick_queues(sc, kick_mask);
 
 	mtx_lock(&sc->mtx);
-	more = !mbufq_empty(&sc->txq);
+	more = sc->txq.pending != 0;
 	more = more && !sc->dying && !sc->irq_quiescing && sc->hw_started;
 	mtx_unlock(&sc->mtx);
 	if (more && !blocked)

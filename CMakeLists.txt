@@ -9,7 +9,7 @@ foreach(module if_rtw88_native if_mt7902_native ng_ubt_mt7902 ps3joy)
   list(APPEND outputs "${CMAKE_BINARY_DIR}/${module}.ko")
 endforeach()
 file(GLOB inputs CONFIGURE_DEPENDS
-  "drivers/rtw88/native/*.[ch]" "drivers/mt7902/*.[ch]"
+  "drivers/common/*.h" "drivers/rtw88/native/*.[ch]" "drivers/mt7902/*.[ch]"
   "drivers/ps3joy/ps3controller.c" "drivers/ps3joy/ps3_report.h" "drivers/ps3joy/Makefile"
   "sys/modules/rtw88_native/Makefile" "sys/modules/mt7902_native/Makefile"
   "sys/modules/ng_ubt_mt7902/Makefile")

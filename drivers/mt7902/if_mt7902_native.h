@@ -33,6 +33,7 @@
 #include <net80211/ieee80211_var.h>
 
 #include "mt7902_native_caps.h"
+#include "mt7902_txq.h"
 
 #define MT7902_PCI_VENDOR	0x14c3
 #define MT7902_PCI_DEVICE	0x7902
@@ -64,7 +65,6 @@
  */
 #define MT7902_TX_RING_SIZE	2048
 #define MT7902_TX_DATA_QUEUES	1
-#define MT7902_TX_AC_COUNT	4
 #define MT7902_TX_PENDING_COUNT	8192
 #define MT7902_TXP_MAX_SEGS	4
 #define MT7902_RX_RING_SIZE	1536
@@ -295,6 +295,18 @@ struct mt7902_fw_image {
 	uint32_t override_addr;
 };
 
+/* FreeBSD numbers BE/BK/VI/VO as 0/1/2/3. Connac2 numbers BK/BE/VI/VO. */
+static inline unsigned int
+mt7902_lmac_ac(unsigned int ac)
+{
+	static const uint8_t qidx[WME_NUM_AC] = {
+		[WME_AC_BK] = 0, [WME_AC_BE] = 1,
+		[WME_AC_VI] = 2, [WME_AC_VO] = 3
+	};
+
+	return (qidx[ac]);
+}
+
 struct mt7902_softc {
 	device_t		dev;
 	struct mtx		mtx;
@@ -357,7 +369,7 @@ struct mt7902_softc {
 	uint64_t		tx_dma_busy;
 	struct mt7902_fw_image	fw_wm;
 	struct mt7902_fw_image	fw_patch;
-	struct mbufq		txq;
+	struct wifi_txq		txq;
 	struct mbufq		rxq;
 	uint32_t		irq_status;
 	uint32_t		irq_last_status;

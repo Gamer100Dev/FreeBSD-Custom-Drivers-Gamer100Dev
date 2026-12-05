@@ -36,6 +36,8 @@ mt7902_sysctl_init(struct mt7902_softc *sc)
 	struct sysctl_ctx_list *ctx;
 	struct sysctl_oid *tree;
 
+	if (wifi_txq_add_sysctls(sc->dev, &sc->txq) != 0)
+		return (ENOMEM);
 	ctx = device_get_sysctl_ctx(sc->dev);
 	tree = device_get_sysctl_tree(sc->dev);
 	if (SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(tree), OID_AUTO, "hw_start",
