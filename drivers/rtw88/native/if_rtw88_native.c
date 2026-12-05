@@ -355,6 +355,7 @@ rtw88_native_set_channel(struct ieee80211com *ic)
 	struct rtw88_native_softc *sc;
 	struct ieee80211_channel *c;
 	int channel, error;
+	bool band_changed;
 
 	sc = ic->ic_softc;
 	/* A scan must be able to retune to the association channel. */
@@ -369,6 +370,7 @@ rtw88_native_set_channel(struct ieee80211com *ic)
 		return;
 	}
 	channel = c->ic_ieee;
+	band_changed = (channel >= 36) != (sc->current_channel >= 36);
 	sc->hw_busy = 1;
 	mtx_unlock(&sc->mtx);
 
@@ -377,6 +379,8 @@ rtw88_native_set_channel(struct ieee80211com *ic)
 	mtx_lock(&sc->mtx);
 	if (error == 0) {
 		sc->current_channel = channel;
+		if (band_changed && sc->tx_enabled)
+			taskqueue_enqueue(sc->tx_tq, &sc->edca_task);
 		/* Linux RTW88 marks RFK pending after channel setup. */
 		sc->rfk_pending = 1;
 	}
@@ -410,10 +414,10 @@ rtw88_native_tx_enqueue(struct rtw88_native_softc *sc, struct mbuf *m)
 	    !sc->tx_enabled) {
 		error = ENETDOWN;
 	} else {
-		error = mbufq_enqueue(&sc->tx_queue, m);
+		error = wifi_txq_enqueue(&sc->tx_queue, m, M_WME_GETAC(m));
 		if (error == 0) {
-			taskqueue_enqueue(taskqueue_thread, &sc->tx_task);
-			sc->tx_queue_depth++;
+			if (sc->tx_queue.pending == 1)
+				taskqueue_enqueue(sc->tx_tq, &sc->tx_task);
 			sc->tx_queued_count++;
 		}
 	}
@@ -503,6 +507,8 @@ rtw88_native_raw_xmit(struct ieee80211_node *ni, struct mbuf *m,
 		return (EOPNOTSUPP);
 	}
 
+	if (params != NULL)
+		M_WME_SETAC(m, params->ibp_pri);
 	error = rtw88_native_tx_enqueue(sc, m);
 	if (error != 0) {
 		mtx_lock(&sc->mtx);
@@ -709,7 +715,6 @@ rtw88_native_tx_one(struct rtw88_native_softc *sc, struct ieee80211_node *ni,
 	buffer = malloc(transfer_len, M_DEVBUF, M_WAITOK);
 	if (buffer == NULL)
 		return (ENOMEM);
-	bzero(buffer, transfer_len);
 	bzero(&params, sizeof(params));
 	params.packet_size = frame_len;
 	params.descriptor_offset = RTW88_NATIVE_TX_DESC_SIZE;
@@ -796,15 +801,16 @@ rtw88_native_tx_task(void *arg, int pending __unused)
 	struct rtw88_native_softc *sc;
 	struct ieee80211_node *ni;
 	struct mbuf *m;
+	unsigned int ac;
 	int error, enabled, budget;
 
 	sc = arg;
 	/* USB writes sleep. Give pending RX and management work a turn. */
 	for (budget = 0; budget < 16; budget++) {
 		mtx_lock(&sc->mtx);
-		m = mbufq_dequeue(&sc->tx_queue);
+		m = wifi_txq_take(&sc->tx_queue, &ac);
 		if (m != NULL)
-			sc->tx_queue_depth--;
+			wifi_txq_finish(&sc->tx_queue);
 		enabled = sc->tx_enabled && !sc->dying && !sc->detaching;
 		mtx_unlock(&sc->mtx);
 		if (m == NULL)
@@ -827,8 +833,8 @@ rtw88_native_tx_task(void *arg, int pending __unused)
 		ieee80211_tx_complete(ni, m, error == 0 ? 0 : 1);
 	}
 	mtx_lock(&sc->mtx);
-	if (sc->tx_enabled && !sc->detaching && !mbufq_empty(&sc->tx_queue))
-		taskqueue_enqueue(taskqueue_thread, &sc->tx_task);
+	if (sc->tx_enabled && !sc->detaching && sc->tx_queue.pending != 0)
+		taskqueue_enqueue(sc->tx_tq, &sc->tx_task);
 	mtx_unlock(&sc->mtx);
 }
 
@@ -846,6 +852,30 @@ rtw88_native_parent(struct ieee80211com *ic)
 		device_printf(sc->dev,
 		    "wlan VAP is up but hardware is stopped; set dev.rtw88_native.%d.hw_start=1\n",
 		    device_get_unit(sc->dev));
+}
+
+static int
+rtw88_native_wme_update(struct ieee80211com *ic)
+{
+	struct rtw88_native_softc *sc = ic->ic_softc;
+
+	mtx_lock(&sc->mtx);
+	sc->wme_valid = true;
+	if (sc->net80211_attached && sc->tx_enabled && !sc->detaching)
+		taskqueue_enqueue(sc->tx_tq, &sc->edca_task);
+	mtx_unlock(&sc->mtx);
+	return (0);
+}
+
+static void
+rtw88_native_update_slot(struct ieee80211com *ic)
+{
+	struct rtw88_native_softc *sc = ic->ic_softc;
+
+	mtx_lock(&sc->mtx);
+	if (sc->net80211_attached && sc->tx_enabled && !sc->detaching)
+		taskqueue_enqueue(sc->tx_tq, &sc->edca_task);
+	mtx_unlock(&sc->mtx);
 }
 
 /*
@@ -870,7 +900,7 @@ rtw88_native_net80211_attach(struct rtw88_native_softc *sc)
 	ic->ic_opmode = IEEE80211_M_STA;
 	IEEE80211_ADDR_COPY(ic->ic_macaddr, sc->efuse.macaddr);
 	ic->ic_caps = IEEE80211_C_STA | IEEE80211_C_MONITOR |
-	    IEEE80211_C_WPA;
+	    IEEE80211_C_WPA | IEEE80211_C_WME | IEEE80211_C_SHSLOT;
 	setbit(ic->ic_modecaps, IEEE80211_MODE_11B);
 	setbit(ic->ic_modecaps, IEEE80211_MODE_11G);
 	setbit(ic->ic_modecaps, IEEE80211_MODE_11A);
@@ -884,6 +914,8 @@ rtw88_native_net80211_attach(struct rtw88_native_softc *sc)
 	ic->ic_vap_create = rtw88_native_vap_create;
 	ic->ic_vap_delete = rtw88_native_vap_delete;
 	ic->ic_parent = rtw88_native_parent;
+	ic->ic_wme.wme_update = rtw88_native_wme_update;
+	ic->ic_updateslot = rtw88_native_update_slot;
 	ic->ic_set_channel = rtw88_native_set_channel;
 	ic->ic_scan_start = rtw88_native_scan_start;
 	ic->ic_scan_end = rtw88_native_scan_end;
@@ -917,7 +949,9 @@ rtw88_native_net80211_detach(struct rtw88_native_softc *sc)
 	 */
 	mtx_lock(&sc->mtx);
 	sc->net80211_attached = 0;
+	sc->wme_valid = false;
 	mtx_unlock(&sc->mtx);
+	taskqueue_drain(sc->tx_tq, &sc->edca_task);
 	taskqueue_drain(taskqueue_thread, &sc->rx_task);
 
 	ieee80211_ifdetach(&sc->ic);
@@ -1249,7 +1283,7 @@ rtw88_native_attach(device_t dev)
 	struct usb_attach_arg *uaa;
 	uint32_t sys_cfg1;
 	usb_error_t uerr;
-	int i;
+	int error, i;
 
 	sc = device_get_softc(dev);
 	bzero(sc, sizeof(*sc));
@@ -1268,8 +1302,9 @@ rtw88_native_attach(device_t dev)
 	sc->tx_cv_initialized = 1;
 	mbufq_init(&sc->rx_queue, 64);
 	TASK_INIT(&sc->rx_task, 0, rtw88_native_rx_task, sc);
-	mbufq_init(&sc->tx_queue, 64);
+	wifi_txq_init(&sc->tx_queue, 64);
 	TASK_INIT(&sc->tx_task, 0, rtw88_native_tx_task, sc);
+	TASK_INIT(&sc->edca_task, 1, rtw88_native_edca_task, sc);
 	cv_init(&sc->io_drain_cv, "rtw88 native io");
 	sc->io_cv_initialized = 1;
 
@@ -1286,15 +1321,17 @@ rtw88_native_attach(device_t dev)
 	if (uerr != USB_ERR_NORMAL_COMPLETION) {
 		device_printf(dev, "could not allocate native USB transfers: %s\n",
 		    usbd_errstr(uerr));
-		for (i = 0; i < RTW88_NATIVE_TX_QUEUES; i++)
-			cv_destroy(&sc->tx_cv[i]);
-		sc->tx_cv_initialized = 0;
-		cv_destroy(&sc->io_drain_cv);
-		sc->io_cv_initialized = 0;
-		mtx_destroy(&sc->mtx);
-		sc->mtx_initialized = 0;
-		return (ENXIO);
+		error = ENXIO;
+		goto fail_locks;
 	}
+	sc->tx_tq = taskqueue_create("rtw88_native_tx", M_WAITOK,
+	    taskqueue_thread_enqueue, &sc->tx_tq);
+	error = taskqueue_start_threads(&sc->tx_tq, 1, PI_NET, "%s tx",
+	    device_get_nameunit(dev));
+	if (error != 0)
+		goto fail_tx;
+
+
 	device_printf(dev,
 	    "allocated native USB pipes: 4 bulk IN, 3 bulk OUT, 1 interrupt IN (idle)\n");
 
@@ -1318,50 +1355,32 @@ rtw88_native_attach(device_t dev)
 	 * Hardware startup is intentionally deferred until the root filesystem
 	 * is mounted. The sysctl handler runs in sleepable process context.
 	 */
+	error = wifi_txq_add_sysctls(dev, &sc->tx_queue);
+	if (error != 0)
+		goto fail_tx;
 	if (SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
 	    "hw_start", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE,
 	    sc, 0, rtw88_native_sysctl_hw_start, "I",
 	    "Start (1) or stop (0) RTL8822BU hardware and interrupt capture") == NULL) {
-		rtw88_native_usb_unsetup(sc);
-		for (i = 0; i < RTW88_NATIVE_TX_QUEUES; i++)
-			cv_destroy(&sc->tx_cv[i]);
-		sc->tx_cv_initialized = 0;
-		cv_destroy(&sc->io_drain_cv);
-		sc->io_cv_initialized = 0;
-		mtx_destroy(&sc->mtx);
-		sc->mtx_initialized = 0;
-		return (ENOMEM);
+		error = ENOMEM;
+		goto fail_tx;
 	}
 	if (SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
 	    "rx_diag", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE,
 	    sc, 0, rtw88_native_sysctl_rx_diag, "I",
 	    "Read back live RTL8822B RX/MAC/RF configuration (write 1)") == NULL) {
-		rtw88_native_usb_unsetup(sc);
-		for (i = 0; i < RTW88_NATIVE_TX_QUEUES; i++)
-			cv_destroy(&sc->tx_cv[i]);
-		sc->tx_cv_initialized = 0;
-		cv_destroy(&sc->io_drain_cv);
-		sc->io_cv_initialized = 0;
-		mtx_destroy(&sc->mtx);
-		sc->mtx_initialized = 0;
-		return (ENOMEM);
+		error = ENOMEM;
+		goto fail_tx;
 	}
 	if (SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
 	    "channel", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE,
 	    sc, 0, rtw88_native_sysctl_channel, "I",
 	    "Tune RFE option 3 to a supported 2.4/5-GHz channel center at 20 MHz") == NULL) {
-		rtw88_native_usb_unsetup(sc);
-		for (i = 0; i < RTW88_NATIVE_TX_QUEUES; i++)
-			cv_destroy(&sc->tx_cv[i]);
-		sc->tx_cv_initialized = 0;
-		cv_destroy(&sc->io_drain_cv);
-		sc->io_cv_initialized = 0;
-		mtx_destroy(&sc->mtx);
-		sc->mtx_initialized = 0;
-		return (ENOMEM);
+		error = ENOMEM;
+		goto fail_tx;
 	}
 	SYSCTL_ADD_U64(device_get_sysctl_ctx(dev),
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
@@ -1734,9 +1753,9 @@ rtw88_native_attach(device_t dev)
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
 	    "tx_last_frame_len", CTLFLAG_RD, &sc->tx_last_frame_len, 0,
 	    "MPDU length for the most recent TX frame");
-	SYSCTL_ADD_INT(device_get_sysctl_ctx(dev),
+	SYSCTL_ADD_UINT(device_get_sysctl_ctx(dev),
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
-	    "tx_queue_depth", CTLFLAG_RD, &sc->tx_queue_depth, 0,
+	    "tx_queue_depth", CTLFLAG_RD, &sc->tx_queue.pending, 0,
 	    "Number of 802.11 frames waiting for USB transmission");
 	SYSCTL_ADD_INT(device_get_sysctl_ctx(dev),
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
@@ -1796,6 +1815,20 @@ rtw88_native_attach(device_t dev)
 	    device_get_unit(dev));
 
 	return (0);
+
+fail_tx:
+	taskqueue_free(sc->tx_tq);
+	sc->tx_tq = NULL;
+	rtw88_native_usb_unsetup(sc);
+fail_locks:
+	for (i = 0; i < RTW88_NATIVE_TX_QUEUES; i++)
+		cv_destroy(&sc->tx_cv[i]);
+	sc->tx_cv_initialized = 0;
+	cv_destroy(&sc->io_drain_cv);
+	sc->io_cv_initialized = 0;
+	mtx_destroy(&sc->mtx);
+	sc->mtx_initialized = 0;
+	return (error);
 }
 
 static int
@@ -1820,6 +1853,8 @@ rtw88_native_detach(device_t dev)
 	}
 	rtw88_native_hw_stop(sc);
 	rtw88_native_net80211_detach(sc);
+	taskqueue_free(sc->tx_tq);
+	sc->tx_tq = NULL;
 	taskqueue_drain(taskqueue_thread, &sc->rx_task);
 	mtx_lock(&sc->mtx);
 	{

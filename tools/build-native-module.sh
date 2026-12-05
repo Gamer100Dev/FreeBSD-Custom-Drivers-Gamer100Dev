@@ -27,7 +27,7 @@ done
 mkdir "$stage/sys/modules/ps3joy"
 cp "$repo/drivers/ps3joy/Makefile" "$repo/drivers/ps3joy/ps3controller.c" "$repo/drivers/ps3joy/ps3_report.h" "$stage/sys/modules/ps3joy/"
 build_id=$(git -C "$repo" rev-parse --short=12 HEAD 2>/dev/null || echo source-unversioned)
-if [ "$build_id" != source-unversioned ] && ! git -C "$repo" diff --quiet HEAD -- drivers/rtw88/native sys/modules/rtw88_native tools/build-native-module.sh; then
+if [ "$build_id" != source-unversioned ] && ! git -C "$repo" diff --quiet HEAD -- drivers/common drivers/rtw88/native sys/modules/rtw88_native tools/build-native-module.sh; then
     build_id="${build_id}-dirty"
 fi
 printf '#define RTW88_NATIVE_BUILD_ID "%s"\n' "$build_id" > "$stage/sys/dev/rtw88_native/rtw88_native_build.h"

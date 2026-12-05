@@ -39,6 +39,8 @@
 
 #include <net80211/ieee80211_var.h>
 
+#include "rtw88_txq.h"
+
 #include <dev/usb/usb.h>
 #include <dev/usb/usbdi.h>
 
@@ -227,11 +229,13 @@ struct rtw88_native_softc {
 	struct ieee80211com	ic;
 	struct mbufq		rx_queue;
 	struct task		rx_task;
-	struct mbufq		tx_queue;
+	struct wifi_txq		tx_queue;
+	struct taskqueue	*tx_tq;
 	struct task		tx_task;
+	struct task		edca_task;
+	bool			wme_valid;
 	int			net80211_attached;
 	int			tx_enabled;
-	int			tx_queue_depth;
 	uint64_t		tx_raw_count;
 	uint64_t		tx_raw_reject_count;
 	uint64_t		tx_queued_count;
@@ -457,6 +461,7 @@ int		rtw88_native_hw_start(struct rtw88_native_softc *);
 void		rtw88_native_hw_stop(struct rtw88_native_softc *);
 int		rtw88_native_net80211_attach(struct rtw88_native_softc *);
 void		rtw88_native_net80211_detach(struct rtw88_native_softc *);
+void		rtw88_native_edca_task(void *, int);
 void		rtw88_native_rx_task(void *, int);
 void		rtw88_native_tx_task(void *, int);
 

@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - "sys/dev/rtw88_native/**"
+      - "drivers/common/**"
       - "drivers/rtw88/native/**"
       - "sys/modules/rtw88_native/**"
       - ".github/workflows/native-rtw88.yml"
@@ -41,7 +42,7 @@ jobs:
 
             install -d /usr/src/sys/dev/rtw88_native
             install -d /usr/src/sys/modules/rtw88_native
-            cp -R "$GITHUB_WORKSPACE/sys/dev/rtw88_native/." \
+            cp -RL "$GITHUB_WORKSPACE/sys/dev/rtw88_native/." \
               /usr/src/sys/dev/rtw88_native/
             cp "$GITHUB_WORKSPACE/sys/modules/rtw88_native/Makefile" \
               /usr/src/sys/modules/rtw88_native/Makefile

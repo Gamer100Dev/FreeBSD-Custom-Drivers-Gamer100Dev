@@ -16,6 +16,8 @@
 #include <sys/taskqueue.h>
 
 #include "if_rtw88_native.h"
+#include "rtw88_native_edca.h"
+#include <net80211/ieee80211_phy.h>
 
 #define PWR_CMD_WRITE		0x01
 #define PWR_CMD_POLLING		0x02
@@ -454,6 +456,8 @@ rtw88_native_chip_power_on(struct rtw88_native_softc *sc)
 #define REG_SIFS				0x0514
 #define REG_EDCA_VO_PARAM			0x0500
 #define REG_EDCA_VI_PARAM			0x0504
+#define REG_EDCA_BE_PARAM			0x0508
+#define REG_EDCA_BK_PARAM			0x050c
 #define REG_RD_NAV_NXT				0x0544
 #define REG_RXTSF_OFFSET_CCK			0x055e
 #define REG_BCN_CTRL				0x0550
@@ -1257,6 +1261,7 @@ rtw88_native_hw_start(struct rtw88_native_softc *sc)
 		goto fail;
 	mtx_lock(&sc->mtx);
 	sc->tx_enabled = 1;
+	taskqueue_enqueue(sc->tx_tq, &sc->edca_task);
 	mtx_unlock(&sc->mtx);
 
 	device_printf(sc->dev,
@@ -1269,6 +1274,7 @@ fail:
 	sc->rfk_pending = 0;
 	sc->scan_igi_valid = 0;
 	sc->tx_enabled = 0;
+	cv_broadcast(&sc->io_drain_cv);
 	mtx_unlock(&sc->mtx);
 	rtw88_native_usb_rx_stop(sc);
 	rtw88_native_usb_intr_stop(sc);
@@ -1277,6 +1283,62 @@ fail:
 	(void)rtw88_native_chip_power_off(sc);
 	rtw88_native_firmware_put(sc);
 	return (error);
+}
+
+/* Run on the private TX taskqueue. USB control transfers can sleep. */
+void
+rtw88_native_edca_task(void *arg, int pending __unused)
+{
+	static const uint16_t regs[WME_NUM_AC] = {
+		[WME_AC_BK] = REG_EDCA_BK_PARAM, [WME_AC_BE] = REG_EDCA_BE_PARAM,
+		[WME_AC_VI] = REG_EDCA_VI_PARAM, [WME_AC_VO] = REG_EDCA_VO_PARAM
+	};
+	struct rtw88_native_softc *sc = arg;
+	struct ieee80211com *ic = &sc->ic;
+	struct chanAccParams params;
+	unsigned int slot, sifs;
+	bool have_wme, is_5ghz;
+	uint32_t old;
+	usb_error_t error;
+
+	/* Detach drains this task before freeing ic. Snapshot before claiming
+	 * hw_busy: channel callbacks may wait for that gate from net80211. */
+	IEEE80211_LOCK(ic);
+	ieee80211_wme_ic_getparams(ic, &params);
+	slot = IEEE80211_GET_SLOTTIME(ic);
+	IEEE80211_UNLOCK(ic);
+
+	mtx_lock(&sc->mtx);
+	while (sc->hw_busy && sc->tx_enabled && !sc->hw_stopping &&
+	    !sc->detaching && !sc->dying)
+		cv_wait(&sc->io_drain_cv, &sc->mtx);
+	if (!sc->tx_enabled || !sc->hw_started || !sc->net80211_attached ||
+	    sc->hw_stopping || sc->detaching || sc->dying) {
+		mtx_unlock(&sc->mtx);
+		return;
+	}
+	sc->hw_busy = 1;
+	is_5ghz = sc->current_channel >= 36;
+	sifs = is_5ghz ? IEEE80211_DUR_OFDM_SIFS : IEEE80211_DUR_SIFS;
+	have_wme = sc->wme_valid;
+	mtx_unlock(&sc->mtx);
+
+	if (is_5ghz)
+		slot = IEEE80211_DUR_SHSLOT;
+	error = rtw88_native_reg_write8(sc, REG_SLOT, slot);
+	for (int ac = 0; have_wme && ac < WME_NUM_AC &&
+	    error == USB_ERR_NORMAL_COMPLETION; ac++) {
+		error = rtw88_native_reg_read32(sc, regs[ac], &old);
+		if (error == USB_ERR_NORMAL_COMPLETION)
+			error = rtw88_native_reg_write32(sc, regs[ac],
+			    rtw88_edca_value(old, &params.cap_wmeParams[ac], slot, sifs));
+	}
+	if (error != USB_ERR_NORMAL_COMPLETION)
+		device_printf(sc->dev, "EDCA update failed: %s\n", usbd_errstr(error));
+	mtx_lock(&sc->mtx);
+	sc->hw_busy = 0;
+	cv_broadcast(&sc->io_drain_cv);
+	mtx_unlock(&sc->mtx);
 }
 
 void
@@ -1291,6 +1353,7 @@ rtw88_native_hw_stop(struct rtw88_native_softc *sc)
 		return;
 	mtx_lock(&sc->mtx);
 	sc->tx_enabled = 0;
+	cv_broadcast(&sc->io_drain_cv);
 	mtx_unlock(&sc->mtx);
 	/* Stop new USB completions before draining deferred packet work. */
 	rtw88_native_usb_rx_stop(sc);
@@ -1300,15 +1363,12 @@ rtw88_native_hw_stop(struct rtw88_native_softc *sc)
 			ieee80211_stop(vap);
 		ieee80211_drain(&sc->ic);
 	}
-	taskqueue_drain(taskqueue_thread, &sc->tx_task);
+	taskqueue_drain(sc->tx_tq, &sc->edca_task);
+	taskqueue_drain(sc->tx_tq, &sc->tx_task);
 	taskqueue_drain(taskqueue_thread, &sc->rx_task);
 	mbufq_init(&pending, 64);
 	mtx_lock(&sc->mtx);
-	while ((m = mbufq_dequeue(&sc->tx_queue)) != NULL) {
-		if (sc->tx_queue_depth > 0)
-			sc->tx_queue_depth--;
-		(void)mbufq_enqueue(&pending, m);
-	}
+	wifi_txq_flush(&sc->tx_queue, &pending);
 	while ((m = mbufq_dequeue(&sc->rx_queue)) != NULL) {
 		sc->rx_input_drop_count++;
 		m_freem(m);
