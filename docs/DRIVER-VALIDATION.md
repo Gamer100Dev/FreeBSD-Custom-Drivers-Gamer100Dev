@@ -110,6 +110,32 @@ wpa_supplicant and VAP configuration. The optional Bluetooth module is
 independent of these Wi-Fi fixes. A desktop logout leaves the kernel driver
 loaded.
 
+## MT7902 poweroff and reboot
+
+Install the rebuilt `if_mt7902_native.ko` in the directory used for your current
+module. The repository installer uses `/boot/modules`. Keep a backup. Replacing
+the file affects the next boot. The transition out of the current session still
+uses the driver already loaded in memory.
+
+After booting the updated driver, test one normal reboot with Wi-Fi associated.
+Confirm that the machine reaches firmware startup or the FreeBSD loader again.
+Then test a normal poweroff and confirm that the system power indicator goes
+out. A dark display and the console message `All buffers synced` establish
+different milestones from completed poweroff. A verbose boot enables an MT7902
+shutdown message with the final PCI command register. Bit 2 clear means PCI
+bus mastering is disabled. A serial console can capture this message if the
+display has already switched off.
+
+The FreeBSD 15.1 VM regression used a QEMU shared-memory PCI function in place
+of the MT7902. The test build changed only the probe IDs and BAR number.
+With seeded register values the old driver left both interrupt gates and
+the TX/RX DMA enable bits set after poweroff. The patched callback cleared
+them on poweroff and reboot, including when the simulated busy bits stayed
+set. The test also invoked the callback twice on the same attachment and
+verified that PCI command bit 2 cleared. This exercises the kernel handoff.
+Radio firmware behavior and the laptop's ACPI power transition require
+physical hardware.
+
 ## Verify the reported disconnect
 
 Use each adapter independently. Confirm the test peer is on the LAN and
