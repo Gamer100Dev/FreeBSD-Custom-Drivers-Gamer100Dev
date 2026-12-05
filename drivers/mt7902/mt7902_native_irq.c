@@ -87,8 +87,7 @@ mt7902_rx_rearm(struct mt7902_ring *ring, int idx)
 	buf = &ring->buf[refill_idx];
 	desc = &ring->desc[refill_idx];
 
-	/* RX buffers are device-written only; do not sync the TX direction. */
-	bus_dmamap_sync(ring->buf_tag, buf->map, BUS_DMASYNC_POSTREAD);
+	/* Both RX consumers completed POSTREAD before inspecting this buffer. */
 	bus_dmamap_sync(ring->buf_tag, buf->map, BUS_DMASYNC_PREREAD);
 	desc->buf0 = htole32((uint32_t)buf->paddr);
 	desc->buf1 = 0;

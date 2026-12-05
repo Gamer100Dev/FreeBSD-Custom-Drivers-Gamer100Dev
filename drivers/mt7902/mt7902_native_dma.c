@@ -76,7 +76,8 @@ mt7902_dma_mem_alloc(bus_dma_tag_t tag, size_t size, void **vaddr,
 		error = ctx.error;
 	if (error != 0)
 		goto fail_mem;
-	if (ctx.address > BUS_SPACE_MAXADDR_32BIT - size) {
+	if (ctx.address > BUS_SPACE_MAXADDR_32BIT ||
+	    size - 1 > BUS_SPACE_MAXADDR_32BIT - ctx.address) {
 		error = EFBIG;
 		goto fail_unload;
 	}
@@ -250,7 +251,7 @@ mt7902_dma_init(struct mt7902_softc *sc)
 	    value | MT7902_WFDMA_RST_LOGIC | MT7902_WFDMA_RST_DMASHDL);
 	for (i = 0; i < MT7902_TX_DATA_QUEUES; i++) {
 		error = mt7902_ring_alloc(sc, &sc->tx_data[i],
-		    MT7902_TX_RING_SIZE, i, false, 4096);
+		    MT7902_TX_RING_SIZE, i, false, MT7902_TXD_LEN);
 		if (error != 0)
 			goto fail;
 	}

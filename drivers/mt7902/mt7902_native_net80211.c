@@ -26,10 +26,7 @@
 #include <net80211/ieee80211_ht.h>
 #include <net80211/ieee80211_phy.h>
 
-#define MT7902_TXWI_LEN		32
 #define MT7902_TX_BATCH_SIZE	8
-#define MT7902_TXP_LEN		32
-#define MT7902_TXD_LEN		(MT7902_TXWI_LEN + MT7902_TXP_LEN)
 #define MT7902_TXD_QIDX_SHIFT	25
 #define MT7902_TXD_PKT_FMT_SHIFT	23
 #define MT7902_TXD_LONG		(1U << 31)
