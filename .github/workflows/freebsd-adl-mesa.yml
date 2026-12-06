@@ -8,6 +8,7 @@ on:
       - "patches/mesa/**"
       - "tools/build-adl-mesa.sh"
       - "tools/run-adl-mesa.sh"
+      - "tests/mesa_glsl_uint_literals.c"
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -38,7 +39,7 @@ jobs:
             USE_PACKAGE_DEPENDS_ONLY=yes
             MAKE_JOBS_NUMBER=3
             .if ${.CURDIR:T} == mesa-dri
-            OPTIONS_UNSET_FORCE+= crocus i915 llvmpipe panfrost r300 r600 radeonsi svga radv swrast_vk
+            OPTIONS_UNSET_FORCE+= crocus i915 panfrost r300 r600 radeonsi svga radv swrast_vk
             .endif
             EOF
             for port in mesa-libs mesa-dri; do
@@ -59,3 +60,9 @@ jobs:
               file "$(cat "$1/mesa-libs.path")/lib/libgallium-26.2.2.so"
               file "$(cat "$1/mesa-dri.path")/lib/libvulkan_intel.so"
             ' sh "$1"
+            cc -std=c99 -I/usr/local/include tests/mesa_glsl_uint_literals.c -L/usr/local/lib -lEGL -o /tmp/test-uint-literals
+            for mode in off on; do
+              case "$mode" in on) enabled=true ;; off) enabled=false ;; esac
+              sh tools/run-adl-mesa.sh "$1" env LIBGL_ALWAYS_SOFTWARE=true MESA_SHADER_CACHE_DISABLE=true \
+                allow_glsl_150_uint_literals="$enabled" /tmp/test-uint-literals "$mode"
+            done

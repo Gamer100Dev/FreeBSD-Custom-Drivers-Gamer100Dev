@@ -25,7 +25,10 @@ git -C "$repo" submodule update --init --depth 1 -- vendor/mesa
 patches="$repo/patches/mesa"
 work=$(mktemp -d "$base/26.2.2.XXXXXXXX")
 echo "Build directory: $work"
-portmake() { make -C "$dir" BATCH=yes WRKDIRPREFIX="$work/work" "$@"; }
+dist=${DISTDIR:-"$base/distfiles"}
+mkdir -p "$dist"
+dist=$(CDPATH= cd -- "$dist" && pwd)
+portmake() { make -C "$dir" BATCH=yes DISTDIR="$dist" WRKDIRPREFIX="$work/work" "$@"; }
 
 git -C "$repo" apply --numstat -p0 "$patches"/*.patch | awk '{print $3}' | sort -u > "$work/patched-files"
 test -s "$work/patched-files"
