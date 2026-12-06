@@ -17,7 +17,7 @@ Use an amd64 FreeBSD ports tree containing Mesa 26.2.2, with the usual dependenc
 sh tools/build-adl-mesa.sh
 ```
 
-The versioned Mesa source is in the `vendor/mesa` submodule. The build uses the FreeBSD ports' checksummed release archive, applies their normal patches, verifies the two affected source files against the upstream git objects, and stages the local patches in fresh work directories. Both ports are needed because the native Iris implementation ships in the Gallium library owned by `mesa-libs`. The script stages the drivers without installing them. Ports may install missing build dependencies through their normal dependency mechanism.
+The versioned Mesa source is in the `vendor/mesa` submodule. The build uses the FreeBSD ports' checksummed release archive, applies their normal patches, verifies the affected source files against the upstream git objects, and applies the local patches in fresh work directories. Both ports are needed because the native Iris implementation ships in the Gallium library owned by `mesa-libs`. The script stages the drivers without installing them. Ports may install missing build dependencies through their normal dependency mechanism.
 
 Use the build directory printed by the script in the commands below. The private launcher selects the staged Intel ICD and Mesa libraries for one native process. The stable control in these examples uses the installed 26.2.2 packages on a system where mesa-devel is normally selected by libmap.
 
@@ -32,12 +32,12 @@ sh tools/run-adl-mesa.sh "$build" /home/gamer/Stud/build-freebsd/ui/stud-ui
 
 Verify the renderer is Intel on both runs. While the client is running, use `procstat -v PID` on the process that owns the graphics context. Look for the printed build directory in its `libgallium-26.2.2.so` or `libvulkan_intel.so` mapping. A matching version banner alone cannot distinguish the two builds. Compare the same scene and power profile with warm caches, alternating control and candidate. Record frame times as well as FPS. Run both Vulkan builds with the hint unset as a separate control. Launch normally to return to the installed drivers. Linuxulator clients and 32-bit clients require Mesa built for their own ABI.
 
-For the exact `graphics/mesa-devel` port at FreeBSD ports commit `6bea69442e0eedc78c9f6d8dff02813dc91a2767`, only the Iris patch is needed. From the driver repository, with `PORTSDIR` set to that ports checkout, stage it in a fresh directory:
+For the exact `graphics/mesa-devel` port at FreeBSD ports commit `6bea69442e0eedc78c9f6d8dff02813dc91a2767`, the GuC correction is already present. Both the Iris fix and the optional GLSL compatibility patch apply. From the driver repository, with `PORTSDIR` set to that ports checkout, stage it in a fresh directory:
 
 ```sh
 work=$(mktemp -d)
 make -C "$PORTSDIR/graphics/mesa-devel" BATCH=yes WRKDIRPREFIX="$work" \
-    EXTRA_PATCHES="$PWD/patches/mesa/0002-iris-i915-global-vm.patch" stage
+    EXTRA_PATCHES="$PWD/patches/mesa/0002-iris-i915-global-vm.patch $PWD/patches/mesa/0003-glsl150-uint-literal-compatibility.patch" stage
 ```
 
 ## The Roblox shader failures
@@ -52,7 +52,13 @@ sh tools/run-stud-glsl.sh
 
 The launcher runs `/home/gamer/Stud/build-freebsd/ui/stud-ui`, passes through its arguments, sets the option for that process and its children, and uses a separate shader cache. Set `STUD_UI` to select another executable. The option changes the effective language version for other OpenGL shaders in this process too. Launch Stud normally to restore its original compiler settings. A producer-side repair is to emit the unsigned stride and offset as `1u` and `0u`, or emit the index expression directly for identity stride and zero offset.
 
-For a matched performance comparison, use the same shader setting on both native stable Mesa builds:
+For the patched Mesa 26.2.2 build, a narrower compatibility option keeps the declared GLSL version. The option permits a nonnegative signed integer literal on either side of addition or multiplication with a scalar `uint` in desktop GLSL 1.50. It is off by default. A freshly built Mesa 26.2.2 on Linux (softpipe) reproduced 25 failures with the option off and compiled all 272 unmodified inputs with it on. The compiler checks operand types, independently of shader names or hashes. To launch the staged build with that option:
+
+```sh
+sh tools/run-stud-glsl.sh --patched-mesa "$build"
+```
+
+For a matched performance comparison of the driver changes, use the broader stock shader setting on both native stable Mesa builds:
 
 ```sh
 env LD_LIBMAP_DISABLE=1 sh tools/run-stud-glsl.sh

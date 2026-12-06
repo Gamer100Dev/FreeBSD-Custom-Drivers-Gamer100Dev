@@ -1,0 +1,106 @@
+diff --git src/compiler/glsl/ast_to_hir.cpp src/compiler/glsl/ast_to_hir.cpp
+index bc46e92..c2e12ef 100644
+--- src/compiler/glsl/ast_to_hir.cpp
++++ src/compiler/glsl/ast_to_hir.cpp
+@@ -1519,6 +1519,24 @@ ast_expression::do_hir(ir_exec_list *instructions,
+       op[0] = this->subexpressions[0]->hir(instructions, state);
+       op[1] = this->subexpressions[1]->hir(instructions, state);
+ 
++      /* Some generators emit unsigned buffer indices with signed literal
++       * strides and offsets. Keep overload resolution and other arithmetic
++       * on their normal GLSL rules.
++       */
++      if (state->consts->AllowGLSL150UintLiterals && !state->es_shader &&
++          state->language_version == 150 &&
++          (this->oper == ast_mul || this->oper == ast_add)) {
++         for (unsigned i = 0; i < 2; i++) {
++            const ast_expression *literal = this->subexpressions[i];
++            if (literal->oper == ast_int_constant &&
++                literal->primary_expression.int_constant >= 0 &&
++                op[1 - i]->type == &glsl_type_builtin_uint) {
++               op[i] = new(linalloc) ir_constant(
++                  (unsigned) literal->primary_expression.int_constant);
++            }
++         }
++      }
++
+       type = arithmetic_result_type(op[0], op[1],
+                                     (this->oper == ast_mul),
+                                     state, & loc);
+diff --git src/gallium/auxiliary/pipe-loader/driinfo_gallium.h src/gallium/auxiliary/pipe-loader/driinfo_gallium.h
+index 535d86a..eddeb64 100644
+--- src/gallium/auxiliary/pipe-loader/driinfo_gallium.h
++++ src/gallium/auxiliary/pipe-loader/driinfo_gallium.h
+@@ -20,6 +20,7 @@ DRI_CONF_SECTION_DEBUG
+    DRI_CONF_ALLOW_GLSL_120_SUBSET_IN_110(false)
+    DRI_CONF_ALLOW_GLSL_EMBEDDED_STRUCTURE_DECLARATIONS(false)
+    DRI_CONF_ALLOW_GLSL_BUILTIN_CONST_EXPRESSION(false)
++   DRI_CONF_ALLOW_GLSL_150_UINT_LITERALS(false)
+    DRI_CONF_ALLOW_GLSL_RELAXED_ES(false)
+    DRI_CONF_ALLOW_GLSL_BUILTIN_VARIABLE_REDECLARATION(false)
+    DRI_CONF_ALLOW_GLSL_CROSS_STAGE_INTERPOLATION_MISMATCH(false)
+diff --git src/gallium/auxiliary/util/u_driconf.c src/gallium/auxiliary/util/u_driconf.c
+index 7d4a638..1457862 100644
+--- src/gallium/auxiliary/util/u_driconf.c
++++ src/gallium/auxiliary/util/u_driconf.c
+@@ -52,6 +52,7 @@ u_driconf_fill_st_options(struct st_config_options *options,
+    query_bool_option(allow_glsl_120_subset_in_110);
+    query_bool_option(allow_glsl_embedded_structure_declarations);
+    query_bool_option(allow_glsl_builtin_const_expression);
++   query_bool_option(allow_glsl_150_uint_literals);
+    query_bool_option(allow_glsl_relaxed_es);
+    query_bool_option(allow_glsl_builtin_variable_redeclaration);
+    query_bool_option(allow_higher_compat_version);
+diff --git src/gallium/include/frontend/api.h src/gallium/include/frontend/api.h
+index e1e10ae..2673664 100644
+--- src/gallium/include/frontend/api.h
++++ src/gallium/include/frontend/api.h
+@@ -196,6 +196,7 @@ struct st_config_options
+    bool allow_glsl_120_subset_in_110;
+    bool allow_glsl_embedded_structure_declarations;
+    bool allow_glsl_builtin_const_expression;
++   bool allow_glsl_150_uint_literals;
+    bool allow_glsl_relaxed_es;
+    bool allow_glsl_builtin_variable_redeclaration;
+    bool allow_higher_compat_version;
+diff --git src/mesa/main/consts_exts.h src/mesa/main/consts_exts.h
+index b25923e..a3f1f35 100644
+--- src/mesa/main/consts_exts.h
++++ src/mesa/main/consts_exts.h
+@@ -553,6 +553,8 @@ struct gl_constants
+     */
+    GLboolean AllowGLSLBuiltinConstantExpression;
+ 
++   GLboolean AllowGLSL150UintLiterals;
++
+    /**
+     * Allow some relaxation of GLSL ES shader restrictions. This encompasses
+     * a number of relaxations to the ES shader rules.
+diff --git src/mesa/state_tracker/st_extensions.c src/mesa/state_tracker/st_extensions.c
+index 577ca92..29b6915 100644
+--- src/mesa/state_tracker/st_extensions.c
++++ src/mesa/state_tracker/st_extensions.c
+@@ -1566,6 +1566,8 @@ void st_init_extensions(struct pipe_screen *screen,
+    if (options->allow_glsl_builtin_const_expression)
+       consts->AllowGLSLBuiltinConstantExpression = GL_TRUE;
+ 
++   consts->AllowGLSL150UintLiterals = options->allow_glsl_150_uint_literals;
++
+    if (options->allow_glsl_relaxed_es)
+       consts->AllowGLSLRelaxedES = GL_TRUE;
+ 
+diff --git src/util/driconf.h src/util/driconf.h
+index 5ff608e..20d34fd 100644
+--- src/util/driconf.h
++++ src/util/driconf.h
+@@ -211,6 +211,10 @@
+    DRI_CONF_OPT_B(allow_glsl_builtin_const_expression, def, \
+                   "Allow builtins as part of constant expressions")
+ 
++#define DRI_CONF_ALLOW_GLSL_150_UINT_LITERALS(def) \
++   DRI_CONF_OPT_B(allow_glsl_150_uint_literals, def, \
++                  "Allow nonnegative int literals in scalar uint addition and multiplication in GLSL 1.50")
++
+ #define DRI_CONF_ALLOW_GLSL_RELAXED_ES(def) \
+    DRI_CONF_OPT_B(allow_glsl_relaxed_es, def, \
+                   "Allow some relaxation of GLSL ES shader restrictions")

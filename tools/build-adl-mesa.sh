@@ -27,16 +27,18 @@ work=$(mktemp -d "$base/26.2.2.XXXXXXXX")
 echo "Build directory: $work"
 portmake() { make -C "$dir" BATCH=yes WRKDIRPREFIX="$work/work" "$@"; }
 
+git -C "$repo" apply --numstat -p0 "$patches"/*.patch | awk '{print $3}' | sort -u > "$work/patched-files"
+test -s "$work/patched-files"
 for port in mesa-libs mesa-dri; do
     dir="$ports/graphics/$port"
     portmake patch
     tree=$(portmake -V '${WRKSRC}')
     # Verify the original code against the pinned git objects after port patches.
-    for file in src/intel/dev/i915/intel_device_info.c src/gallium/drivers/iris/i915/iris_batch.c; do
+    while IFS= read -r file; do
         original=$(git -C "$src" rev-parse "$revision:$file")
         [ "$(git hash-object "$tree/$file")" = "$original" ] ||
             fail "Port patches changed $file; check the patch against this ports tree."
-    done
+    done < "$work/patched-files"
     (cd "$tree" && git apply --no-index -p0 --check "$patches"/*.patch &&
         git apply --no-index -p0 "$patches"/*.patch)
     portmake stage

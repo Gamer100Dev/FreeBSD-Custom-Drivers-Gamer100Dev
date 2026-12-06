@@ -27,6 +27,7 @@ jobs:
           run: |
             set -eu
             git config --global --add safe.directory "$PWD"
+            git config --global --add safe.directory "$PWD/vendor/mesa"
             export PORTSDIR=/tmp/mesa-ports
             mkdir -p "$PORTSDIR"
             fetch -o /tmp/ports.tar.gz https://codeload.github.com/freebsd/freebsd-ports/tar.gz/b3d2be46c7dd86b743970d4c3ec4805407556fcb
