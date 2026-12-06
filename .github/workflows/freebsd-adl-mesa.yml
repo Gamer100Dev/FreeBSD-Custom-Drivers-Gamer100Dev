@@ -1,0 +1,48 @@
+name: FreeBSD Alder Lake Mesa build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/freebsd-adl-mesa.yml"
+      - "vendor/mesa"
+      - "patches/mesa/**"
+      - "tools/build-adl-mesa.sh"
+      - "tools/run-adl-mesa.sh"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15.1"
+          arch: "amd64"
+          mem: "5120"
+          cpu: "3"
+          usesh: true
+          copyback: false
+          prepare: |
+            pkg install -y git
+          run: |
+            set -eu
+            export PORTSDIR=/tmp/mesa-ports
+            mkdir -p "$PORTSDIR"
+            fetch -o /tmp/ports.tar.gz https://codeload.github.com/freebsd/freebsd-ports/tar.gz/b3d2be46c7dd86b743970d4c3ec4805407556fcb
+            tar -xf /tmp/ports.tar.gz -C "$PORTSDIR" --strip-components 1
+            rm /tmp/ports.tar.gz
+            # Keep CI focused on Iris and ANV. Use packaged build dependencies.
+            cat >> /etc/make.conf <<'EOF'
+            USE_PACKAGE_DEPENDS_ONLY=yes
+            MAKE_JOBS_NUMBER=3
+            .if ${.CURDIR:T} == mesa-dri
+            OPTIONS_UNSET_FORCE+= crocus i915 llvmpipe panfrost r300 r600 radeonsi svga radv swrast_vk
+            .endif
+            EOF
+            sh tools/build-adl-mesa.sh /tmp/mesa-builds
+            set -- /tmp/mesa-builds/26.2.2.*
+            sh tools/run-adl-mesa.sh "$1" sh -ec '
+              test -s "$VK_DRIVER_FILES"
+              file "$(cat "$1/mesa-libs.path")/lib/libgallium-26.2.2.so"
+              file "$(cat "$1/mesa-dri.path")/lib/libvulkan_intel.so"
+            ' sh "$1"

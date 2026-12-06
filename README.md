@@ -49,6 +49,10 @@ The installer places `if_rtw88_native.ko` in `/boot/modules` and installs the rc
 
 The native driver supports station and monitor interfaces. On association it sends the AP's negotiated legacy CCK/OFDM rate mask to firmware for data-rate selection. Management and EAPOL frames retain conservative fixed rates. USB TX aggregation, HT/VHT negotiation, AMPDU, hardware crypto offload and full transmit-status feedback remain open work. [Native RTW88 implementation status](docs/NATIVE-RTW88-STATUS.md)
 
+## Intel Alder Lake graphics
+
+Build and compare native Iris OpenGL and ANV Vulkan libraries with two i915 fixes against Mesa 26.2.2. [Source findings and FreeBSD build instructions](docs/ALDER-LAKE-MESA.md)
+
 ## Source references
 
 - [Firmware files](firmware)

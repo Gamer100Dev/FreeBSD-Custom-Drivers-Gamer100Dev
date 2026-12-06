@@ -1,3 +1,7 @@
 [submodule "vendor/mt76"]
 	path = vendor/mt76
 	url = https://github.com/openwrt/mt76.git
+[submodule "mesa"]
+	path = vendor/mesa
+	url = https://gitlab.freedesktop.org/mesa/mesa.git
+	shallow = true
