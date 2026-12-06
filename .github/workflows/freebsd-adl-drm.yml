@@ -1,0 +1,41 @@
+name: FreeBSD Alder Lake DRM package
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/freebsd-adl-drm.yml"
+      - "tools/build-adl-drm.sh"
+      - "patches/drm-612-kmod/**"
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15.1"
+          arch: amd64
+          mem: "6144"
+          cpu: "3"
+          usesh: true
+          copyback: false
+          prepare: |
+            pkg install -y git
+          run: |
+            set -eu
+            export PORTSDIR=/tmp/adl-ports
+            mkdir -p "$PORTSDIR" /tmp/adl-src
+            fetch -qo /tmp/ports.tgz https://codeload.github.com/freebsd/freebsd-ports/tar.gz/b3d2be46c7dd86b743970d4c3ec4805407556fcb
+            tar -xf /tmp/ports.tgz -C "$PORTSDIR" --strip-components 1
+            fetch -qo /tmp/src.tgz https://codeload.github.com/freebsd/freebsd-src/tar.gz/refs/heads/releng/15.1
+            tar -xf /tmp/src.tgz -C /tmp/adl-src --strip-components 1
+            rm /tmp/ports.tgz /tmp/src.tgz
+            export SYSDIR=/tmp/adl-src/sys
+            echo MAKE_JOBS_NUMBER=3 >> /etc/make.conf
+            if ! sh tools/build-adl-drm.sh --install /tmp/adl-kmod > /tmp/adl-build.log 2>&1; then
+              grep -n -E 'error:|Error code|Missing |failed|requires|No such file' /tmp/adl-build.log | tail -40 || :
+              tail -50 /tmp/adl-build.log
+              exit 1
+            fi
+            pkg check -s drm-612-kmod

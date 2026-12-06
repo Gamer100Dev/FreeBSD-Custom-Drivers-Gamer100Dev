@@ -1,0 +1,88 @@
+diff --git drivers/gpu/drm/i915/gem/i915_gem_mman.c drivers/gpu/drm/i915/gem/i915_gem_mman.c
+index dc54c4b..1fc832a 100644
+--- drivers/gpu/drm/i915/gem/i915_gem_mman.c
++++ drivers/gpu/drm/i915/gem/i915_gem_mman.c
+@@ -28,7 +28,7 @@
+ 
+ #ifdef __FreeBSD__
+ #include <sys/proc.h>
+-#include <sys/resourcevar.h>	/* for lim_cur_proc */
++#include <vm/vm_extern.h>
+ #include <vm/vm.h>
+ #include <vm/vm_map.h>
+ #include <vm/vm_object.h>
+@@ -80,10 +80,7 @@ i915_gem_mmap_ioctl(struct drm_device *dev, void *data,
+ #ifdef __FreeBSD__
+ 	vm_offset_t addr;
+ 	vm_object_t vmobj;
+-	struct proc *p;
+-	vm_map_t map;
+-	vm_size_t size;
+-	int error, rv;
++	int error;
+ #else
+ 	unsigned long addr;
+ #endif
+@@ -144,29 +141,28 @@ i915_gem_mmap_ioctl(struct drm_device *dev, void *data,
+ 			goto err;
+ 	}
+ #else
+-	error = 0;
+-	addr = 0;
+-	if (args->size == 0)
+-		goto out;
+-	p = curproc;
+-	map = &p->p_vmspace->vm_map;
+-	size = round_page(args->size);
+-	PROC_LOCK(p);
+-	if (map->size + size > lim_cur_proc(p, RLIMIT_VMEM)) {
+-		PROC_UNLOCK(p);
+-		error = -ENOMEM;
+-		goto out;
++	if (args->size == 0) {
++		addr = -EINVAL;
++		goto err;
+ 	}
+-	PROC_UNLOCK(p);
+-
+ 	vmobj = obj->base.filp->f_shmem;
++	if (vmobj == NULL) {
++		addr = -ENODEV;
++		goto err;
++	}
++	addr = 0;
+ 	vm_object_reference(vmobj);
+-	rv = vm_map_find(map, vmobj, args->offset, &addr, args->size, 0,
+-	    VMFS_OPTIMAL_SPACE, VM_PROT_READ | VM_PROT_WRITE,
+-	    VM_PROT_READ | VM_PROT_WRITE, MAP_INHERIT_SHARE);
++	error = vm_mmap_object(&curproc->p_vmspace->vm_map, &addr,
++	    round_page(args->size), VM_PROT_READ | VM_PROT_WRITE,
++	    VM_PROT_READ | VM_PROT_WRITE, MAP_SHARED, vmobj, args->offset,
++	    FALSE, curthread);
++	if (error != 0) {
++		vm_object_deallocate(vmobj);
++		addr = -error;
++		goto err;
++	}
+ 
+-	/* currently disabled as it causes artifacts on FreeBSD */
+-	if ((rv == KERN_SUCCESS) && (args->flags & I915_MMAP_WC)) {
++	if (args->flags & I915_MMAP_WC) {
+ 		VM_OBJECT_WLOCK(vmobj);
+ 		if (vm_object_set_memattr(vmobj, VM_MEMATTR_WRITE_COMBINING) != KERN_SUCCESS) {
+ #if __FreeBSD_version >= 1500038
+@@ -183,14 +179,6 @@ i915_gem_mmap_ioctl(struct drm_device *dev, void *data,
+ 		VM_OBJECT_WUNLOCK(vmobj);
+ 	}
+ 
+-	if (rv != KERN_SUCCESS) {
+-		vm_object_deallocate(vmobj);
+-		error = -vm_mmap_to_errno(rv);
+-	} else {
+-		args->addr_ptr = (uint64_t)addr;
+-	}
+-
+-out:
+ #endif
+ 	i915_gem_object_put(obj);
+ 

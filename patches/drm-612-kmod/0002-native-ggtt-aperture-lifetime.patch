@@ -1,0 +1,241 @@
+diff --git drivers/gpu/drm/drm_os_freebsd.h drivers/gpu/drm/drm_os_freebsd.h
+index 3ff742c..ef562d9 100644
+--- drivers/gpu/drm/drm_os_freebsd.h
++++ drivers/gpu/drm/drm_os_freebsd.h
+@@ -37,6 +37,7 @@ void cancel_reset_debug_log(void);
+ 
+ void vt_freeze_main_vd(struct apertures_struct *a);
+ void vt_unfreeze_main_vd(void);
++void vt_aperture_write_enable(vm_paddr_t base, size_t size, bool enable);
+ 
+ struct drm_device;
+ int register_fictitious_range(struct drm_device *ddev, vm_paddr_t start, vm_paddr_t end);
+diff --git drivers/gpu/drm/i915/display/intel_fbdev.c drivers/gpu/drm/i915/display/intel_fbdev.c
+index ea465a5..988cdbe 100644
+--- drivers/gpu/drm/i915/display/intel_fbdev.c
++++ drivers/gpu/drm/i915/display/intel_fbdev.c
+@@ -141,10 +141,9 @@ static void intel_fbdev_fb_destroy(struct fb_info *info)
+ 	struct intel_fbdev *ifbdev = container_of(fb_helper, struct intel_fbdev, helper);
+ 
+ #ifdef __FreeBSD__
+-	unregister_fictitious_range(
+-		fb_helper->dev,
+-		ifbdev->helper.info->fix.smem_start,
+-		ifbdev->helper.info->fix.smem_len);
++	if (!to_gt(to_i915(fb_helper->dev))->ggtt->fictitious_pages_registered)
++		unregister_fictitious_range(fb_helper->dev, info->fix.smem_start,
++					    info->fix.smem_len);
+ #endif
+ 
+ 	drm_fb_helper_fini(&ifbdev->helper);
+@@ -254,20 +253,9 @@ static int intelfb_create(struct drm_fb_helper *helper,
+ 		goto out_unpin;
+ 
+ #ifdef __FreeBSD__
+-	/*
+-	 * After the if() above, we can register the fictitious memory range
+-	 * based on the info->fix.smem_* values.
+-	 *
+-	 * This was handled in register_framebuffer() in the past, but based on
+-	 * the values of info->apertures->ranges[0]. However, the `amdgpu`
+-	 * driver stopped setting them when it got rid of its specific
+-	 * framebuffer initialization to use the generic drm_fb_helper code.
+-	 *
+-	 * We can't do this in register_framebuffer() anymore because the
+-	 * values passed to register_fictitious_range() below are unavailable
+-	 * from a generic structure set by both drivers.
+-	 */
+-	register_fictitious_range(dev, info->fix.smem_start, info->fix.smem_len);
++	/* Integrated GGTT pages have device lifetime, independent of fbdev. */
++	if (!to_gt(dev_priv)->ggtt->fictitious_pages_registered)
++		register_fictitious_range(dev, info->fix.smem_start, info->fix.smem_len);
+ #endif
+ 
+ 	drm_fb_helper_fill_info(info, &ifbdev->helper, sizes);
+diff --git drivers/gpu/drm/i915/gt/intel_ggtt.c drivers/gpu/drm/i915/gt/intel_ggtt.c
+index 1170593..6ce8456 100644
+--- drivers/gpu/drm/i915/gt/intel_ggtt.c
++++ drivers/gpu/drm/i915/gt/intel_ggtt.c
+@@ -35,6 +35,7 @@
+ 
+ #ifdef __FreeBSD__
+ #include <dev/agp/agpvar.h>
++#include <vm/vm_phys.h>
+ #endif
+ 
+ static void i915_ggtt_color_adjust(const struct drm_mm_node *node,
+@@ -1041,6 +1042,32 @@ int i915_init_ggtt(struct drm_i915_private *i915)
+ 	return 0;
+ }
+ 
++#ifdef __FreeBSD__
++int i915_ggtt_register_aperture(struct i915_ggtt *ggtt)
++{
++	vm_paddr_t base = ggtt->gmadr.start;
++	size_t size = ggtt->mappable_end;
++	int error;
++
++	/* LMEM framebuffers are mapped through a different physical resource. */
++	if (HAS_LMEM(ggtt->vm.i915) || size == 0)
++		return 0;
++	if (!base || ((base | size) & (PAGE_SIZE - 1)) ||
++	    size > resource_size(&ggtt->gmadr) || base + size < base)
++		return -EINVAL;
++
++	vt_aperture_write_enable(base, size, false);
++	error = vm_phys_fictitious_reg_range(base, base + size,
++					     VM_MEMATTR_WRITE_COMBINING);
++	if (error) {
++		vt_aperture_write_enable(base, size, true);
++		return -error;
++	}
++	ggtt->fictitious_pages_registered = true;
++	return 0;
++}
++#endif
++
+ static void ggtt_cleanup_hw(struct i915_ggtt *ggtt)
+ {
+ 	struct i915_vma *vma, *vn;
+@@ -1080,6 +1107,16 @@ static void ggtt_cleanup_hw(struct i915_ggtt *ggtt)
+ 
+ 	if (ggtt->iomap.size)
+ 		io_mapping_fini(&ggtt->iomap);
++#ifdef __FreeBSD__
++	if (ggtt->fictitious_pages_registered) {
++		vm_paddr_t base = ggtt->gmadr.start;
++		size_t size = ggtt->mappable_end;
++
++		vm_phys_fictitious_unreg_range(base, base + size);
++		vt_aperture_write_enable(base, size, true);
++		ggtt->fictitious_pages_registered = false;
++	}
++#endif
+ }
+ 
+ /**
+diff --git drivers/gpu/drm/i915/gt/intel_gtt.h drivers/gpu/drm/i915/gt/intel_gtt.h
+index 6b85222..dfcafbb 100644
+--- drivers/gpu/drm/i915/gt/intel_gtt.h
++++ drivers/gpu/drm/i915/gt/intel_gtt.h
+@@ -367,6 +367,9 @@ struct i915_ggtt {
+ 	struct i915_address_space vm;
+ 
+ 	struct io_mapping iomap;	/* Mapping to our CPU mappable region */
++#ifdef __FreeBSD__
++	bool fictitious_pages_registered;
++#endif
+ 	struct resource gmadr;          /* GMADR resource */
+ 	resource_size_t mappable_end;	/* End offset that we can CPU map */
+ 
+@@ -592,6 +595,9 @@ void intel_ggtt_unbind_vma(struct i915_address_space *vm,
+ 
+ int i915_ggtt_probe_hw(struct drm_i915_private *i915);
+ int i915_ggtt_init_hw(struct drm_i915_private *i915);
++#ifdef __FreeBSD__
++int i915_ggtt_register_aperture(struct i915_ggtt *ggtt);
++#endif
+ int i915_ggtt_enable_hw(struct drm_i915_private *i915);
+ int i915_init_ggtt(struct drm_i915_private *i915);
+ void i915_ggtt_driver_release(struct drm_i915_private *i915);
+diff --git drivers/gpu/drm/i915/i915_driver.c drivers/gpu/drm/i915/i915_driver.c
+index db17596..e6a20b1 100644
+--- drivers/gpu/drm/i915/i915_driver.c
++++ drivers/gpu/drm/i915/i915_driver.c
+@@ -788,6 +788,12 @@ int i915_driver_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
+ 	if (ret < 0)
+ 		goto out_cleanup_mmio;
+ 
++#ifdef __FreeBSD__
++	ret = i915_ggtt_register_aperture(to_gt(i915)->ggtt);
++	if (ret)
++		goto out_cleanup_hw;
++#endif
++
+ 	ret = intel_display_driver_probe_noirq(i915);
+ 	if (ret < 0)
+ 		goto out_cleanup_hw;
+diff --git drivers/gpu/drm/linux_fb.c drivers/gpu/drm/linux_fb.c
+index 10d3455..2875e6e 100644
+--- drivers/gpu/drm/linux_fb.c
++++ drivers/gpu/drm/linux_fb.c
+@@ -56,45 +56,49 @@ extern struct vt_device *main_vd;
+ 
+ static int __unregister_framebuffer(struct linux_fb_info *fb_info);
+ 
++static struct fb_info *
++vt_framebuffer(void)
++{
++	if (main_vd == NULL || main_vd->vd_driver == NULL ||
++	    main_vd->vd_softc == NULL)
++		return (NULL);
++
++	const char *name = main_vd->vd_driver->vd_name;
++	if (strcmp(name, "efifb") == 0 || strcmp(name, "vbefb") == 0 ||
++	    strcmp(name, "ofwfb") == 0 || strcmp(name, "fb") == 0 ||
++	    strcmp(name, "drmfb") == 0)
++		return (main_vd->vd_softc);
++	return (NULL);
++}
++
++void
++vt_aperture_write_enable(vm_paddr_t base, size_t size, bool enable)
++{
++	struct fb_info *fb = vt_framebuffer();
++
++	if (fb == NULL || fb->fb_pbase < base || fb->fb_pbase - base >= size)
++		return;
++	if (enable)
++		fb->fb_flags &= ~FB_FLAG_NOWRITE;
++	else
++		fb->fb_flags |= FB_FLAG_NOWRITE;
++}
++
+ void
+ vt_freeze_main_vd(struct apertures_struct *a)
+ {
+-	struct fb_info *fb;
+-	int i;
+-	bool overlap = false;
+-
+-	if (main_vd && main_vd->vd_driver && main_vd->vd_softc &&
+-	    /* For these, we know the softc (or its first field) is of type fb_info */
+-	    (strcmp(main_vd->vd_driver->vd_name, "efifb") == 0
+-	    || strcmp(main_vd->vd_driver->vd_name, "vbefb") == 0
+-	    || strcmp(main_vd->vd_driver->vd_name, "ofwfb") == 0
+-	    || strcmp(main_vd->vd_driver->vd_name, "fb") == 0
+-	    || strcmp(main_vd->vd_driver->vd_name, "drmfb") == 0)) {
+-		fb = main_vd->vd_softc;
+-
+-		for (i = 0; i < a->count; i++) {
+-			if (fb->fb_pbase == a->ranges[i].base) {
+-				overlap = true;
+-				break;
+-			}
+-			if ((fb->fb_pbase > a->ranges[i].base) &&
+-			    (fb->fb_pbase < (a->ranges[i].base + a->ranges[i].size))) {
+-				overlap = true;
+-				break;
+-			}
+-		}
+-		if (overlap == true)
+-			fb->fb_flags |= FB_FLAG_NOWRITE;
+-	}
++	for (unsigned int i = 0; i < a->count; i++)
++		vt_aperture_write_enable(a->ranges[i].base, a->ranges[i].size,
++		    false);
+ }
+ 
+ void
+ vt_unfreeze_main_vd(void)
+ {
+-	struct fb_info *fb;
++	struct fb_info *fb = vt_framebuffer();
+ 
+-	fb = main_vd->vd_softc;
+-	fb->fb_flags &= ~FB_FLAG_NOWRITE;
++	if (fb != NULL)
++		fb->fb_flags &= ~FB_FLAG_NOWRITE;
+ }
+ 
+ /* Call restore out of vt(9) locks. */

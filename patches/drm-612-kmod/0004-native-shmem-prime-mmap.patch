@@ -1,0 +1,183 @@
+diff --git drivers/dma-buf/dma-buf.c drivers/dma-buf/dma-buf.c
+index 4436265..9720d7c 100644
+--- drivers/dma-buf/dma-buf.c
++++ drivers/dma-buf/dma-buf.c
+@@ -46,6 +46,9 @@ __FBSDID("$FreeBSD$");
+ 
+ #include <vm/vm.h>
+ #include <vm/pmap.h>
++#include <vm/vm_extern.h>
++#include <vm/vm_object.h>
++#include <sys/mman.h>
+ 
+ #include <machine/stdarg.h>
+ 
+@@ -115,6 +118,12 @@ dma_buf_close(struct file *fp, struct thread *td)
+ 
+ 	db = fp->f_data;
+ 
++	if (fp != db->linux_file) {
++		/* Read-only view of a writable export owns one canonical file ref. */
++		fdrop(db->linux_file, td);
++		return (0);
++	}
++
+ 	MPASS(db->cb_shared.active == 0);
+ 	MPASS(db->cb_excl.active == 0);
+ 
+@@ -158,18 +167,40 @@ dma_buf_mmap_fileops(struct file *fp, vm_map_t map, vm_offset_t *addr,
+ 	     int flags, vm_ooffset_t foff, struct thread *td)
+ {
+ 	struct dma_buf *db;
+-	struct vm_area_struct vma;
++	struct vm_area_struct vma = {};
+ 
+ 	if (!fp_is_db(fp))
+ 		return (EINVAL);
+ 
+ 	db = fp->f_data;
+-	if (foff + size > db->size)
++	if ((uint64_t)foff > db->size || size > db->size - (uint64_t)foff)
+ 		return (EINVAL);
+ 
++	if (db->bsd_mmap_object != NULL) {
++		vm_prot_t maxprot = VM_PROT_NONE;
++		int error;
++
++		if (fp->f_flag & FREAD)
++			maxprot |= VM_PROT_READ | VM_PROT_EXECUTE;
++		if ((flags & MAP_PRIVATE) || (fp->f_flag & FWRITE))
++			maxprot |= VM_PROT_WRITE;
++		maxprot &= cap_maxprot;
++		if ((prot & ~maxprot) != 0)
++			return (EACCES);
++
++		vm_object_reference(db->bsd_mmap_object);
++		error = vm_mmap_object(map, addr, size, prot, maxprot, flags,
++		    db->bsd_mmap_object, foff, FALSE, td);
++		if (error != 0)
++			vm_object_deallocate(db->bsd_mmap_object);
++		return (error);
++	}
++	if (db->ops->mmap == NULL)
++		return (EOPNOTSUPP);
++
+ 	vma.vm_start = *addr;
+ 	vma.vm_end = *addr + size;
+-	vma.vm_pgoff = foff;
++	vma.vm_pgoff = foff >> PAGE_SHIFT;
+ 	/* XXX do we need to fill in / propagate other flags? */
+ 	
+ 	return (-db->ops->mmap(db, &vma));
+@@ -509,7 +540,12 @@ dma_buf_get(int fd)
+ 		fdrop(fp, curthread);
+ 		return (ERR_PTR(-EINVAL));
+ 	}
+-	return (fp->f_data);
++	struct dma_buf *db = fp->f_data;
++	if (fp != db->linux_file) {
++		get_dma_buf(db);
++		fdrop(fp, curthread);
++	}
++	return (db);
+ }
+ 
+ void
+@@ -530,8 +566,21 @@ dma_buf_fd(struct dma_buf *db, int flags)
+ 	if (db == NULL || db->linux_file == NULL)
+ 		return (-EINVAL);
+ 
+-	flags &= O_CLOEXEC;
+-	err = finstall(curthread, db->linux_file, &fd, flags, NULL);
++	if (db->bsd_mmap_object != NULL && (db->linux_file->f_flag & FWRITE) &&
++	    (flags & O_ACCMODE) == O_RDONLY) {
++		struct file *view;
++
++		err = falloc_noinstall(curthread, &view);
++		if (err != 0)
++			return (-err);
++		get_dma_buf(db);
++		finit(view, FREAD, DTYPE_DMABUF, db, &dma_buf_fileops);
++		err = finstall(curthread, view, &fd, flags & O_CLOEXEC, NULL);
++		fdrop(view, curthread);
++	} else {
++		err = finstall(curthread, db->linux_file, &fd, flags & O_CLOEXEC,
++		    NULL);
++	}
+ 	if (err != 0)
+ 		return (-err);
+ 
+@@ -578,7 +627,8 @@ dma_buf_export(const struct dma_buf_export_info *exp_info)
+ 	if ((err = falloc_noinstall(curthread, &fp)) != 0)
+ 		goto err;
+ 
+-	finit(fp, exp_info->flags, DTYPE_DMABUF, db, &dma_buf_fileops);
++	finit(fp, FFLAGS(exp_info->flags & O_ACCMODE), DTYPE_DMABUF, db,
++	    &dma_buf_fileops);
+ 
+ 	db->linux_file = fp;
+ 	mutex_init(&db->lock);
+diff --git drivers/gpu/drm/i915/gem/i915_gem_dmabuf.c drivers/gpu/drm/i915/gem/i915_gem_dmabuf.c
+index 1df74f7..277f27c 100644
+--- drivers/gpu/drm/i915/gem/i915_gem_dmabuf.c
++++ drivers/gpu/drm/i915/gem/i915_gem_dmabuf.c
+@@ -95,7 +95,9 @@ static int i915_gem_dmabuf_mmap(struct dma_buf *dma_buf, struct vm_area_struct *
+ {
+ 	struct drm_i915_gem_object *obj = dma_buf_to_obj(dma_buf);
+ 	struct drm_i915_private *i915 = to_i915(obj->base.dev);
++#ifdef __linux__
+ 	int ret;
++#endif
+ 
+ 	if (obj->base.size < vma->vm_end - vma->vm_start)
+ 		return -EINVAL;
+@@ -103,6 +105,10 @@ static int i915_gem_dmabuf_mmap(struct dma_buf *dma_buf, struct vm_area_struct *
+ 	if (HAS_LMEM(i915))
+ 		return drm_gem_prime_mmap(&obj->base, vma);
+ 
++#ifdef __FreeBSD__
++	/* Shmem exports are mapped by the native file's fo_mmap handler. */
++	return -EOPNOTSUPP;
++#else
+ 	if (!obj->base.filp)
+ 		return -ENODEV;
+ 
+@@ -113,6 +119,7 @@ static int i915_gem_dmabuf_mmap(struct dma_buf *dma_buf, struct vm_area_struct *
+ 	vma_set_file(vma, obj->base.filp);
+ 
+ 	return 0;
++#endif
+ }
+ 
+ static int i915_gem_begin_cpu_access(struct dma_buf *dma_buf, enum dma_data_direction direction)
+@@ -231,7 +238,16 @@ struct dma_buf *i915_gem_prime_export(struct drm_gem_object *gem_obj, int flags)
+ 			return ERR_PTR(ret);
+ 	}
+ 
++#ifdef __FreeBSD__
++	struct dma_buf *db = drm_gem_dmabuf_export(gem_obj->dev, &exp_info);
++
++	if (!IS_ERR(db) && !HAS_LMEM(to_i915(gem_obj->dev)) &&
++	    i915_gem_object_is_shmem(obj))
++		db->bsd_mmap_object = gem_obj->filp->f_shmem;
++	return db;
++#else
+ 	return drm_gem_dmabuf_export(gem_obj->dev, &exp_info);
++#endif
+ }
+ 
+ static int i915_gem_object_get_pages_dmabuf(struct drm_i915_gem_object *obj)
+diff --git linuxkpi/gplv2/include/linux/dma-buf.h linuxkpi/gplv2/include/linux/dma-buf.h
+index 27888b5..2a4c849 100644
+--- linuxkpi/gplv2/include/linux/dma-buf.h
++++ linuxkpi/gplv2/include/linux/dma-buf.h
+@@ -128,6 +128,9 @@ struct dma_buf {
+ 
+ 		unsigned long active;
+ 	} cb_excl, cb_shared;
++
++	/* Immutable while exported; the exporter owns the backing reference. */
++	struct vm_object *bsd_mmap_object;
+ };
+ 
+ struct dma_buf_attachment {
