@@ -1,0 +1,35 @@
+name: FreeBSD Alder Lake LinuxKPI build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/freebsd-adl-linuxkpi.yml"
+      - "patches/freebsd-15.1/**"
+      - "tests/i915_shmem_prime.c"
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15.1"
+          arch: amd64
+          mem: "4096"
+          cpu: "3"
+          usesh: true
+          copyback: false
+          prepare: |
+            pkg install -y git libdrm
+          run: |
+            set -eu
+            cc -std=gnu11 -Wall -Wextra -Werror -I/usr/local/include/libdrm tests/i915_shmem_prime.c -o /tmp/i915-prime
+            repo=$PWD
+            src=/tmp/freebsd-src
+            mkdir -p "$src"
+            fetch -qo /tmp/src.tgz https://codeload.github.com/freebsd/freebsd-src/tar.gz/3eb35a58c777061124012cd868fda7e47771c022
+            tar -xf /tmp/src.tgz -C "$src" --strip-components 1
+            cd "$src"
+            git apply --no-index -p0 "$repo"/patches/freebsd-15.1/*.patch
+            make -j3 -C sys/modules/linuxkpi SRCTOP="$src" SYSDIR="$src/sys" all

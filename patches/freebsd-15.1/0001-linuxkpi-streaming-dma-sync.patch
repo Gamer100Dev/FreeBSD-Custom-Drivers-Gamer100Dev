@@ -1,0 +1,233 @@
+diff --git sys/compat/linuxkpi/common/include/linux/dma-mapping.h sys/compat/linuxkpi/common/include/linux/dma-mapping.h
+index 5e5d40e..be6171f 100644
+--- sys/compat/linuxkpi/common/include/linux/dma-mapping.h
++++ sys/compat/linuxkpi/common/include/linux/dma-mapping.h
+@@ -199,7 +199,7 @@ dma_map_page_attrs(struct device *dev, struct page *page, size_t offset,
+ 	    direction, attrs));
+ }
+ 
+-/* linux_dma_(un)map_sg_attrs does not support attrs yet */
++/* Scatter-gather maps honor DMA_ATTR_SKIP_CPU_SYNC. */
+ #define	dma_map_sg_attrs(dev, sgl, nents, dir, attrs)	\
+ 	linux_dma_map_sg_attrs(dev, sgl, nents, dir, attrs)
+ 
+@@ -237,29 +237,45 @@ dma_unmap_resource(struct device *dev, dma_addr_t dma, size_t size,
+ 	lkpi_dma_unmap(dev, dma, size, direction, attrs);
+ }
+ 
+-static inline void
+-dma_sync_single_for_cpu(struct device *dev, dma_addr_t dma, size_t size,
+-    enum dma_data_direction direction)
++/* bus_dma names transfers from the point of view of host memory. */
++static inline bus_dmasync_op_t
++lkpi_dma_pre_sync_op(enum dma_data_direction dir)
+ {
+-	bus_dmasync_op_t op;
+-
+-	switch (direction) {
++	switch (dir) {
++	case DMA_TO_DEVICE:
++		return (BUS_DMASYNC_PREWRITE);
++	case DMA_FROM_DEVICE:
++		return (BUS_DMASYNC_PREREAD);
+ 	case DMA_BIDIRECTIONAL:
+-		op = BUS_DMASYNC_POSTREAD;
+-		linuxkpi_dma_sync(dev, dma, size, op);
+-		op = BUS_DMASYNC_PREREAD;
+-		break;
++		return (BUS_DMASYNC_PREWRITE | BUS_DMASYNC_PREREAD);
++	default:
++		return (0);
++	}
++}
++
++static inline bus_dmasync_op_t
++lkpi_dma_post_sync_op(enum dma_data_direction dir)
++{
++	switch (dir) {
+ 	case DMA_TO_DEVICE:
+-		op = BUS_DMASYNC_POSTWRITE;
+-		break;
++		return (BUS_DMASYNC_POSTWRITE);
+ 	case DMA_FROM_DEVICE:
+-		op = BUS_DMASYNC_POSTREAD;
+-		break;
++		return (BUS_DMASYNC_POSTREAD);
++	case DMA_BIDIRECTIONAL:
++		return (BUS_DMASYNC_POSTWRITE | BUS_DMASYNC_POSTREAD);
+ 	default:
+-		return;
++		return (0);
+ 	}
++}
++
++static inline void
++dma_sync_single_for_cpu(struct device *dev, dma_addr_t dma, size_t size,
++    enum dma_data_direction direction)
++{
++	bus_dmasync_op_t op = lkpi_dma_post_sync_op(direction);
+ 
+-	linuxkpi_dma_sync(dev, dma, size, op);
++	if (op != 0)
++		linuxkpi_dma_sync(dev, dma, size, op);
+ }
+ 
+ static inline void
+@@ -273,38 +289,28 @@ static inline void
+ dma_sync_single_for_device(struct device *dev, dma_addr_t dma,
+     size_t size, enum dma_data_direction direction)
+ {
+-	bus_dmasync_op_t op;
++	bus_dmasync_op_t op = lkpi_dma_pre_sync_op(direction);
+ 
+-	switch (direction) {
+-	case DMA_BIDIRECTIONAL:
+-		op = BUS_DMASYNC_PREWRITE;
+-		break;
+-	case DMA_TO_DEVICE:
+-		op = BUS_DMASYNC_PREREAD;
+-		break;
+-	case DMA_FROM_DEVICE:
+-		op = BUS_DMASYNC_PREWRITE;
+-		break;
+-	default:
+-		return;
+-	}
+-
+-	linuxkpi_dma_sync(dev, dma, size, op);
++	if (op != 0)
++		linuxkpi_dma_sync(dev, dma, size, op);
+ }
+ 
+-/* (20250329) These four seem to be unused code. */
++void linuxkpi_dma_sync_sg(struct device *, struct scatterlist *, bus_dmasync_op_t);
++
+ static inline void
+ dma_sync_sg_for_cpu(struct device *dev, struct scatterlist *sg, int nelems,
+     enum dma_data_direction direction)
+ {
+-	pr_debug("%s:%d: TODO dir %d\n", __func__, __LINE__, direction);
++	if (nelems > 0)
++		linuxkpi_dma_sync_sg(dev, sg, lkpi_dma_post_sync_op(direction));
+ }
+ 
+ static inline void
+ dma_sync_sg_for_device(struct device *dev, struct scatterlist *sg, int nelems,
+     enum dma_data_direction direction)
+ {
+-	pr_debug("%s:%d: TODO dir %d\n", __func__, __LINE__, direction);
++	if (nelems > 0)
++		linuxkpi_dma_sync_sg(dev, sg, lkpi_dma_pre_sync_op(direction));
+ }
+ 
+ static inline void
+diff --git sys/compat/linuxkpi/common/src/linux_pci.c sys/compat/linuxkpi/common/src/linux_pci.c
+index c4f0564..ada40d4 100644
+--- sys/compat/linuxkpi/common/src/linux_pci.c
++++ sys/compat/linuxkpi/common/src/linux_pci.c
+@@ -1719,26 +1719,10 @@ lkpi_dma_unmap(struct device *dev, dma_addr_t dma_addr, size_t len,
+ 	}
+ 	LINUX_DMA_PCTRIE_REMOVE(&priv->ptree, dma_addr);
+ 
+-	if ((attrs & DMA_ATTR_SKIP_CPU_SYNC) != 0)
+-		goto skip_sync;
+-
+-	/* dma_sync_single_for_cpu() unrolled to avoid lock recursicn. */
+-	switch (direction) {
+-	case DMA_BIDIRECTIONAL:
+-		bus_dmamap_sync(obj->dmat, obj->dmamap, BUS_DMASYNC_POSTREAD);
+-		bus_dmamap_sync(obj->dmat, obj->dmamap, BUS_DMASYNC_PREREAD);
+-		break;
+-	case DMA_TO_DEVICE:
+-		bus_dmamap_sync(obj->dmat, obj->dmamap, BUS_DMASYNC_POSTWRITE);
+-		break;
+-	case DMA_FROM_DEVICE:
+-		bus_dmamap_sync(obj->dmat, obj->dmamap, BUS_DMASYNC_POSTREAD);
+-		break;
+-	default:
+-		break;
+-	}
++	bus_dmasync_op_t op = lkpi_dma_post_sync_op(direction);
++	if ((attrs & DMA_ATTR_SKIP_CPU_SYNC) == 0 && op != 0)
++		bus_dmamap_sync(obj->dmat, obj->dmamap, op);
+ 
+-skip_sync:
+ 	bus_dmamap_unload(obj->dmat, obj->dmamap);
+ 	bus_dmamap_destroy(obj->dmat, obj->dmamap);
+ 	DMA_PRIV_UNLOCK(priv);
+@@ -1895,6 +1879,20 @@ linuxkpi_dma_sync(struct device *dev, dma_addr_t dma_addr, size_t size,
+ 	DMA_PRIV_UNLOCK(priv);
+ }
+ 
++/* linux_dma_map_sg_attrs loads all entries into the first entry's map. */
++void
++linuxkpi_dma_sync_sg(struct device *dev, struct scatterlist *sgl,
++    bus_dmasync_op_t op)
++{
++	struct linux_dma_priv *priv = dev->dma_priv;
++
++	if (op == 0)
++		return;
++	DMA_PRIV_LOCK(priv);
++	bus_dmamap_sync(priv->dmat, sgl->dma_map, op);
++	DMA_PRIV_UNLOCK(priv);
++}
++
+ int
+ linux_dma_map_sg_attrs(struct device *dev, struct scatterlist *sgl, int nents,
+     enum dma_data_direction direction, unsigned long attrs)
+@@ -1931,23 +1929,9 @@ linux_dma_map_sg_attrs(struct device *dev, struct scatterlist *sgl, int nents,
+ 		sg_dma_address(sg) = seg.ds_addr;
+ 	}
+ 
+-	if ((attrs & DMA_ATTR_SKIP_CPU_SYNC) != 0)
+-		goto skip_sync;
+-
+-	switch (direction) {
+-	case DMA_BIDIRECTIONAL:
+-		bus_dmamap_sync(priv->dmat, sgl->dma_map, BUS_DMASYNC_PREWRITE);
+-		break;
+-	case DMA_TO_DEVICE:
+-		bus_dmamap_sync(priv->dmat, sgl->dma_map, BUS_DMASYNC_PREREAD);
+-		break;
+-	case DMA_FROM_DEVICE:
+-		bus_dmamap_sync(priv->dmat, sgl->dma_map, BUS_DMASYNC_PREWRITE);
+-		break;
+-	default:
+-		break;
+-	}
+-skip_sync:
++	bus_dmasync_op_t op = lkpi_dma_pre_sync_op(direction);
++	if ((attrs & DMA_ATTR_SKIP_CPU_SYNC) == 0 && op != 0)
++		bus_dmamap_sync(priv->dmat, sgl->dma_map, op);
+ 
+ 	DMA_PRIV_UNLOCK(priv);
+ 
+@@ -1965,24 +1949,9 @@ linux_dma_unmap_sg_attrs(struct device *dev, struct scatterlist *sgl,
+ 
+ 	DMA_PRIV_LOCK(priv);
+ 
+-	if ((attrs & DMA_ATTR_SKIP_CPU_SYNC) != 0)
+-		goto skip_sync;
+-
+-	switch (direction) {
+-	case DMA_BIDIRECTIONAL:
+-		bus_dmamap_sync(priv->dmat, sgl->dma_map, BUS_DMASYNC_POSTREAD);
+-		bus_dmamap_sync(priv->dmat, sgl->dma_map, BUS_DMASYNC_PREREAD);
+-		break;
+-	case DMA_TO_DEVICE:
+-		bus_dmamap_sync(priv->dmat, sgl->dma_map, BUS_DMASYNC_POSTWRITE);
+-		break;
+-	case DMA_FROM_DEVICE:
+-		bus_dmamap_sync(priv->dmat, sgl->dma_map, BUS_DMASYNC_POSTREAD);
+-		break;
+-	default:
+-		break;
+-	}
+-skip_sync:
++	bus_dmasync_op_t op = lkpi_dma_post_sync_op(direction);
++	if ((attrs & DMA_ATTR_SKIP_CPU_SYNC) == 0 && op != 0)
++		bus_dmamap_sync(priv->dmat, sgl->dma_map, op);
+ 
+ 	bus_dmamap_unload(priv->dmat, sgl->dma_map);
+ 	bus_dmamap_destroy(priv->dmat, sgl->dma_map);
