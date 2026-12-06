@@ -1,7 +1,10 @@
 #!/bin/sh
-# Stage the two ports which own the native Iris and ANV libraries.
+# Build and install both FreeBSD Mesa packages, or stage them for an A/B test.
 set -eu
 fail() { echo "$*" >&2; exit 1; }
+install=yes
+case ${1:-} in --stage-only) install=no; shift ;; esac
+[ "$#" -le 1 ] || fail "Usage: $0 [--stage-only] [BUILD-BASE]"
 [ "$(uname -s)" = FreeBSD ] || fail "Run on FreeBSD with the ports build dependencies installed."
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 ports=${PORTSDIR:-/usr/ports}
@@ -44,7 +47,14 @@ for port in mesa-libs mesa-dri; do
     done < "$work/patched-files"
     (cd "$tree" && git apply --no-index -p0 --check "$patches"/*.patch &&
         git apply --no-index -p0 "$patches"/*.patch)
-    portmake stage
+    if [ "$install" = yes ]; then
+        portmake PACKAGES="$work/packages" package
+        archive=$(portmake -V '${WRKDIR_PKGFILE}')
+        test -s "$archive"
+        echo "$archive" > "$work/$port.package"
+    else
+        portmake stage
+    fi
     stage=$(portmake -V '${STAGEDIR}${PREFIX}')
     echo "$stage" > "$work/$port.path"
 done
@@ -65,4 +75,25 @@ data = json.loads(manifest.read_text())
 data["ICD"]["library_path"] = str(stage / "lib/libvulkan_intel.so")
 Path(sys.argv[2]).write_text(json.dumps(data, indent=2) + "\n")
 PY
+if [ "$install" = yes ]; then
+    set -- "$(cat "$work/mesa-libs.package")" "$(cat "$work/mesa-dri.package")"
+    # Check the package manifests, since a stage may contain unowned files.
+    pkg query -F "$1" '%Fp' | grep -q '/lib/libgallium-26\.2\.2\.so$' || fail "Missing Gallium library in $1"
+    pkg query -F "$2" '%Fp' | grep -q '/lib/libvulkan_intel\.so$' || fail "Missing Intel ICD library in $2"
+    pkg query -F "$2" '%Fp' | grep -q '/share/vulkan/icd.d/intel_icd.*\.json$' || fail "Missing Intel ICD manifest in $2"
+    # One local solver transaction also replaces the same stock package version.
+    if [ "$(id -u)" -eq 0 ]; then
+        pkg install -l -N -f -y "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo pkg install -l -N -f -y "$@"
+    elif command -v doas >/dev/null 2>&1; then
+        doas pkg install -l -N -f -y "$@"
+    else
+        fail "Packages are ready in $work/packages. As root, run: pkg install -l -N -f -y \"$1\" \"$2\""
+    fi
+    echo "Installed patched mesa-libs and mesa-dri. Restart the graphics application."
+    if pkg info -e mesa-devel; then
+        echo "For Stud with the installed stable libraries: sh \"$repo/tools/run-stud-glsl.sh\" --installed-mesa"
+    fi
+fi
 echo "Ready. Run: sh \"$repo/tools/run-adl-mesa.sh\" \"$work\" vkpeak"

@@ -11,7 +11,7 @@ The ANV change can affect workloads that request the hint. The Iris change matte
 
 In `vkpeak` 20260527, the FP64 benchmark explicitly returns zero if the device does not advertise `shaderFloat64`. The cooperative-matrix benchmark likewise returns zero when its required capability is absent. Those branches skip the workload. On your two native ANV builds, scalar FP32 increased from 716.84 to 944.52 GFLOPS going from stable to devel, while FP32 vec4 decreased from 981.83 to 678.52 GFLOPS and device copy stayed near 13.7 GB/s. That comparison shows a workload-dependent difference between builds. Establishing a frame-rate difference requires timing the application itself. [vkpeak feature checks](https://github.com/nihui/vkpeak/blob/f108eb11d467eb3d5cdd472f8e080818a117a752/vkpeak.cpp#L1500)
 
-## Build the native drivers privately
+## Build and install the native drivers
 
 Use an amd64 FreeBSD ports tree containing Mesa 26.2.2, with the usual dependencies for `graphics/mesa-libs` and `graphics/mesa-dri`. The CI recipe pins the ports tree to `b3d2be46c7dd86b743970d4c3ec4805407556fcb`. Set `PORTSDIR` if yours is outside `/usr/ports`. Run from the repository root.
 
@@ -19,7 +19,9 @@ Use an amd64 FreeBSD ports tree containing Mesa 26.2.2, with the usual dependenc
 sh tools/build-adl-mesa.sh
 ```
 
-The versioned Mesa source is in the `vendor/mesa` submodule. The build uses the FreeBSD ports' checksummed release archive, applies their normal patches, verifies the affected source files against the upstream git objects, and applies the local patches in fresh work directories. Both ports are needed because the native Iris implementation ships in the Gallium library owned by `mesa-libs`. The script stages the drivers without installing them. Downloaded distfiles are cached under the build base. Set `DISTDIR` to reuse an existing writable cache. Ports may install missing build dependencies through their normal dependency mechanism.
+The versioned Mesa source is in the `vendor/mesa` submodule. The build uses the FreeBSD ports' checksummed release archive, applies their normal patches, verifies the affected source files against the upstream git objects, and applies the local patches in fresh work directories. Both ports are needed because the native Iris implementation ships in the Gallium library owned by `mesa-libs`. By default the script builds both package archives, checks their contents, and asks pkg to install them together. Run the build as your usual user. The final package install uses sudo or doas when needed. A co-installed mesa-devel can retain its libmap preference. Launch Stud with `sh tools/run-stud-glsl.sh --installed-mesa` to select the installed patched stable libraries. Restart applications after installation. Future stock package updates can replace this build.
+
+For a private build or a comparison against stock, use `sh tools/build-adl-mesa.sh --stage-only` before replacing the stock packages. To return to the repository packages, run `pkg install -f mesa-libs mesa-dri` as root using your usual package repository. Downloaded distfiles are cached under the build base. Set `DISTDIR` to reuse an existing writable cache. Ports may install missing build dependencies through their normal dependency mechanism.
 
 Use the build directory printed by the script in the commands below. The private launcher selects the staged Intel ICD and Mesa libraries for one native process. The stable control in these examples uses the installed 26.2.2 packages on a system where mesa-devel is normally selected by libmap.
 

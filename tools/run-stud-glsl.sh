@@ -3,6 +3,12 @@
 set -eu
 stud=${STUD_UI:-/home/gamer/Stud/build-freebsd/ui/stud-ui}
 [ -x "$stud" ] || { echo "Cannot execute $stud" >&2; exit 1; }
+if [ "${1:-}" = --installed-mesa ]; then
+    shift
+    cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/stud-mesa-glsl150
+    mkdir -p "$cache"
+    exec env LD_LIBMAP_DISABLE=1 allow_glsl_150_uint_literals=true MESA_SHADER_CACHE_DIR="$cache" "$stud" "$@"
+fi
 if [ "${1:-}" = --patched-mesa ]; then
     [ "$#" -ge 2 ] || { echo "Missing staged Mesa build directory" >&2; exit 1; }
     build=$2

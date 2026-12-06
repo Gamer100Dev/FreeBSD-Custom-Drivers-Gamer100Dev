@@ -60,7 +60,10 @@ jobs:
               file "$(cat "$1/mesa-libs.path")/lib/libgallium-26.2.2.so"
               file "$(cat "$1/mesa-dri.path")/lib/libvulkan_intel.so"
             ' sh "$1"
+            cmp /usr/local/lib/libgallium-26.2.2.so "$(cat "$1/mesa-libs.path")/lib/libgallium-26.2.2.so"
+            cmp /usr/local/lib/libvulkan_intel.so "$(cat "$1/mesa-dri.path")/lib/libvulkan_intel.so"
             cc -std=c99 -I/usr/local/include tests/mesa_glsl_uint_literals.c -L/usr/local/lib -lEGL -o /tmp/test-uint-literals
+            env LD_LIBMAP_DISABLE=1 LIBGL_ALWAYS_SOFTWARE=true MESA_SHADER_CACHE_DISABLE=true allow_glsl_150_uint_literals=true /tmp/test-uint-literals on
             for mode in off on; do
               case "$mode" in on) enabled=true ;; off) enabled=false ;; esac
               sh tools/run-adl-mesa.sh "$1" env LIBGL_ALWAYS_SOFTWARE=true MESA_SHADER_CACHE_DISABLE=true \
