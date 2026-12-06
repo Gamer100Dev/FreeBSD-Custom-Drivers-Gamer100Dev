@@ -49,4 +49,5 @@ jobs:
             obj=$(make -C /tmp/dmabuf_poll DRMSRC="$work" -V .OBJDIR)
             kldload "$obj/adl_poll_test.ko"
             dmesg | grep -F "adl_poll_test: fence readiness and close passed"
+            dmesg | grep -F "adl_poll_test: attach and map retry accounting passed"
             kldunload adl_poll_test

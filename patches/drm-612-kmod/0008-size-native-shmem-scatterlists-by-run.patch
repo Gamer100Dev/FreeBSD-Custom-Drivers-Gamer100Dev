@@ -1,0 +1,116 @@
+diff --git drivers/gpu/drm/i915/gem/i915_gem_shmem.c drivers/gpu/drm/i915/gem/i915_gem_shmem.c
+index 0c6f169..6b53d14 100644
+--- drivers/gpu/drm/i915/gem/i915_gem_shmem.c
++++ drivers/gpu/drm/i915/gem/i915_gem_shmem.c
+@@ -81,6 +81,10 @@ int shmem_sg_alloc_table(struct drm_i915_private *i915, struct sg_table *st,
+ #endif
+ 			 unsigned int max_segment)
+ {
++#ifdef __FreeBSD__
++	struct page *small_pages[16];
++	struct page **pages = NULL;
++#endif
+ 	unsigned int page_count; /* restricted by sg_alloc_table */
+ 	unsigned long i;
+ 	struct scatterlist *sg;
+@@ -99,8 +103,32 @@ int shmem_sg_alloc_table(struct drm_i915_private *i915, struct sg_table *st,
+ 	if (size > resource_size(&mr->region))
+ 		return -ENOMEM;
+ 
+-	if (sg_alloc_table(st, page_count, GFP_KERNEL | __GFP_NOWARN))
+-		return -ENOMEM;
++#ifdef __FreeBSD__
++	if (!page_count || !IS_ALIGNED(size, PAGE_SIZE) ||
++	    !max_segment || !IS_ALIGNED(max_segment, PAGE_SIZE))
++		return -EINVAL;
++
++	/*
++	 * Native shmem wires one vm_page per lookup. For coalescible
++	 * mappings keep just those pointers until LinuxKPI can count the
++	 * runs and allocate the final scatterlist. If one descriptor per
++	 * page is mandatory, its size is already known.
++	 */
++	if (max_segment > PAGE_SIZE) {
++		pages = page_count <= ARRAY_SIZE(small_pages) ? small_pages :
++			kvmalloc_array(page_count, sizeof(*pages),
++				       GFP_KERNEL | __GFP_NOWARN);
++		if (!pages)
++			return -ENOMEM;
++		sg = NULL;
++	} else
++#endif
++	{
++		if (sg_alloc_table(st, page_count, GFP_KERNEL | __GFP_NOWARN))
++			return -ENOMEM;
++		sg = st->sgl;
++		st->nents = 0;
++	}
+ 
+ 	/*
+ 	 * Get the list of pages out of our struct file.  They'll be pinned
+@@ -116,8 +144,6 @@ int shmem_sg_alloc_table(struct drm_i915_private *i915, struct sg_table *st,
+ #endif
+ 	noreclaim |= __GFP_NORETRY | __GFP_NOWARN;
+ 
+-	sg = st->sgl;
+-	st->nents = 0;
+ 	for (i = 0; i < page_count; i++) {
+ 		struct folio *folio;
+ 		unsigned long nr_pages;
+@@ -173,6 +199,12 @@ int shmem_sg_alloc_table(struct drm_i915_private *i915, struct sg_table *st,
+ 			}
+ 		} while (1);
+ 
++#ifdef __FreeBSD__
++		if (pages) {
++			pages[i] = &folio->page;
++			continue;
++		}
++#endif
+ 		nr_pages = min_array(((unsigned long[]) {
+ 					folio_nr_pages(folio),
+ 					page_count - i,
+@@ -199,6 +231,18 @@ int shmem_sg_alloc_table(struct drm_i915_private *i915, struct sg_table *st,
+ 		/* Check that the i965g/gm workaround works. */
+ 		GEM_BUG_ON(gfp & __GFP_DMA32 && next_pfn >= 0x00100000UL);
+ 	}
++#ifdef __FreeBSD__
++	if (pages) {
++		ret = sg_alloc_table_from_pages_segment(st, pages, page_count, 0,
++						       size, max_segment,
++						       GFP_KERNEL | __GFP_NOWARN);
++		if (ret)
++			goto err_sg;
++		if (pages != small_pages)
++			kvfree(pages);
++		return 0;
++	}
++#endif
+ 	if (sg) /* loop terminated early; short sg table */
+ 		sg_mark_end(sg);
+ 
+@@ -207,8 +251,22 @@ int shmem_sg_alloc_table(struct drm_i915_private *i915, struct sg_table *st,
+ 
+ 	return 0;
+ err_sg:
+-	sg_mark_end(sg);
+-	if (sg != st->sgl) {
++#ifdef __FreeBSD__
++	if (pages) {
++		while (i) {
++			unsigned int batch = min_t(unsigned long, i, 256);
++
++			i -= batch;
++			release_pages(pages + i, batch);
++			cond_resched();
++		}
++		if (pages != small_pages)
++			kvfree(pages);
++	} else
++#endif
++	if (st->nents) {
++		/* Even a single populated entry owns wired pages. */
++		sg_mark_end(sg);
+ 		shmem_sg_free_table(st, mapping, false, false);
+ 	} else {
+ 		mapping_clear_unevictable(mapping);

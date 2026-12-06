@@ -9,6 +9,7 @@
 #include <sys/proc.h>
 #include <sys/syscallsubr.h>
 #include <sys/taskqueue.h>
+#include <linux/device.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-resv.h>
 
@@ -122,6 +123,134 @@ out:
 	return (error);
 }
 
+/* Track resources held by an exporter across import retries. */
+struct attach_state {
+	struct sg_table table;
+	int attachments, pins, mappings;
+	bool refuse_pin, refuse_map;
+};
+
+static int
+test_attach(struct dma_buf *db, struct dma_buf_attachment *a __unused)
+{
+	struct attach_state *s = db->priv;
+
+	s->attachments++;
+	return (0);
+}
+
+static void
+test_detach(struct dma_buf *db, struct dma_buf_attachment *a __unused)
+{
+	struct attach_state *s = db->priv;
+
+	s->attachments--;
+}
+
+static int
+test_pin(struct dma_buf_attachment *a)
+{
+	struct attach_state *s = a->dmabuf->priv;
+
+	if (s->refuse_pin)
+		return (-ENOMEM);
+	s->pins++;
+	return (0);
+}
+
+static void
+test_unpin(struct dma_buf_attachment *a)
+{
+	struct attach_state *s = a->dmabuf->priv;
+
+	s->pins--;
+}
+
+static struct sg_table *
+test_map(struct dma_buf_attachment *a, enum dma_data_direction dir __unused)
+{
+	struct attach_state *s = a->dmabuf->priv;
+
+	if (s->refuse_map)
+		return (NULL);
+	s->mappings++;
+	return (&s->table);
+}
+
+static void
+test_unmap(struct dma_buf_attachment *a, struct sg_table *sg __unused,
+    enum dma_data_direction dir __unused)
+{
+	struct attach_state *s = a->dmabuf->priv;
+
+	s->mappings--;
+}
+
+static void
+test_move(struct dma_buf_attachment *a __unused)
+{
+}
+
+static int
+test_attachment_retries(void)
+{
+	static const struct dma_buf_ops ops = {
+		.attach = test_attach, .detach = test_detach, .pin = test_pin,
+		.unpin = test_unpin, .map_dma_buf = test_map,
+		.unmap_dma_buf = test_unmap, .release = release_buffer,
+	};
+	static const struct dma_buf_attach_ops importer = { .move_notify = test_move };
+	static struct device dev;
+	struct attach_state s = {};
+	struct dma_buf_export_info info = {
+		.exp_name = "adl_poll_test", .ops = &ops, .priv = &s,
+		.size = PAGE_SIZE, .flags = O_RDWR,
+	};
+	struct dma_buf_attachment *a;
+	struct sg_table *sg;
+	struct dma_buf *db;
+	int error = EIO;
+
+	db = dma_buf_export(&info);
+	if (IS_ERR(db))
+		return (-PTR_ERR(db));
+	s.refuse_pin = true;
+	a = dma_buf_attach(db, &dev);
+	if (!IS_ERR(a)) {
+		dma_buf_detach(db, a);
+		goto out;
+	}
+	if (PTR_ERR(a) != -ENOMEM || s.attachments || s.pins ||
+	    !list_empty(&db->attachments))
+		goto out;
+	s.refuse_pin = false;
+	a = dma_buf_dynamic_attach(db, &dev, &importer, NULL);
+	if (IS_ERR(a))
+		goto out;
+	s.refuse_map = true;
+	sg = dma_buf_map_attachment_unlocked(a, DMA_BIDIRECTIONAL);
+	if (!IS_ERR(sg)) {
+		dma_buf_unmap_attachment_unlocked(a, sg, DMA_BIDIRECTIONAL);
+		goto detach;
+	}
+	if (PTR_ERR(sg) != -ENOMEM || s.pins || s.mappings)
+		goto detach;
+	s.refuse_map = false;
+	sg = dma_buf_map_attachment_unlocked(a, DMA_BIDIRECTIONAL);
+	if (IS_ERR(sg))
+		goto detach;
+	if (sg == &s.table && s.pins == 1 && s.mappings == 1 && s.attachments == 1)
+		error = 0;
+	dma_buf_unmap_attachment_unlocked(a, sg, DMA_BIDIRECTIONAL);
+detach:
+	dma_buf_detach(db, a);
+out:
+	if (s.attachments || s.pins || s.mappings || !list_empty(&db->attachments))
+		error = EIO;
+	dma_buf_put(db);
+	return (error);
+}
+
 static int
 poll_test_modevent(module_t mod __unused, int event, void *arg __unused)
 {
@@ -132,8 +261,12 @@ poll_test_modevent(module_t mod __unused, int event, void *arg __unused)
 
 			if (error == 0)
 				error = test_poll(false);
-			if (error == 0)
+			if (error == 0) {
 				printf("adl_poll_test: fence readiness and close passed\n");
+				error = test_attachment_retries();
+			}
+			if (error == 0)
+				printf("adl_poll_test: attach and map retry accounting passed\n");
 			return (error);
 		}
 	case MOD_UNLOAD:
