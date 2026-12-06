@@ -1,0 +1,69 @@
+# Intel i915 memory handling on FreeBSD 15.1
+
+This patch set targets the amd64 graphics/drm-612-kmod port at drm_v6.12.110_1. The repository's boot log identifies the machine as Alder Lake-P GT2 and records successful DMC loading, GuC submission and HuC authentication. The memory changes cover integrated i915 devices on the relevant paths. An OpenGL or Vulkan client can reach them through the same kernel driver. The Mesa package and an application's shader-language rules are separate parts of the stack. [Machine log and Mesa findings](ALDER-LAKE-MESA.md) · [DRM source revision](https://github.com/freebsd/drm-kmod/tree/1d054ae55685c45c23aa86541427dfc72afa9ca1) · [FreeBSD base source revision](https://github.com/freebsd/freebsd-src/tree/3eb35a58c777061124012cd868fda7e47771c022)
+
+## What changes in the DRM package
+
+| Path | Defect in the pinned port | Change |
+| --- | --- | --- |
+| i915 GGTT | The fbdev hook registered only the console framebuffer interval with FreeBSD VM. Other offsets within the CPU-mappable integrated GPU aperture could lack fictitious page descriptors. | Register the probed CPU-mappable window at device initialization, check it fits the hardware resource, and release the same interval at GGTT teardown. A headless device gets the same coverage. Local-memory devices retain their existing handling. |
+| i915 GEM CPU mmap | On the legacy ioctl the local error from the VM operation or virtual-memory limit check was discarded, and the ioctl could report success. | Map the existing shmem object through FreeBSD vm_mmap_object and return VM errors to the caller. This affects clients using this ioctl on supported hardware. Modern mmap-offset clients use a different entry point. |
+| i915 PRIME dma-buf mmap | The file operation synthesized an incomplete Linux VMA with a byte offset in a page-offset field. The system-shmem callback expected a Linux file mmap method. It could not install the requested mapping in the caller's FreeBSD vm_map. | The i915 system-shmem exporter supplies its backing VM object. The FreeBSD file operation maps it at the requested byte offset with the requested sharing and protection and holds a VM reference. A read-only re-export of a writable buffer gets its own file view. |
+| GEM writes and firmware staging | The Linux paths finish copied data with write_end. The FreeBSD paths dropped the page reference immediately after copying through a kernel mapping, without marking the resulting bytes dirty, and omitted the error check for page acquisition. The integrated GuC/HuC firmware loading code calls this initializer. | Mark a page dirty when bytes were written, then release it. Propagate a pager error and release a partially constructed object. This lets FreeBSD VM preserve written data during reclamation. |
+| Display frontbuffer teardown | The code looked up the i915 device through the GEM object after clearing the frontbuffer association, a step that can drop the final reference. | Save the device pointer before clearing the association and use it to release the tracking lock. Backport by JustAnotherHumanBeing. |
+
+The upstream aperture report describes Ivy Bridge. Its reproduction and performance impact have not been established on this Alder Lake machine. PR 534 proposes a broader PCI-wide implementation and requires an additional FreeBSD base change. The release overlay uses the aperture already probed by i915. [Issue 526](https://github.com/freebsd/drm-kmod/issues/526) · [PR 534](https://github.com/freebsd/drm-kmod/pull/534) · [Frontbuffer PR 495](https://github.com/freebsd/drm-kmod/pull/495) · [dma-buf issue 488](https://github.com/freebsd/drm-kmod/issues/488) · [Patches](../patches/drm-612-kmod)
+
+## Build, install and revert
+
+Use a FreeBSD 15.1 amd64 host, git, matching kernel sources in /usr/src/sys, and a ports tree with the pinned DRM tag and Mesa 26.2.2. The reference ports revision is b3d2be46c7dd86b743970d4c3ec4805407556fcb. SYSDIR and PORTSDIR override the default paths. If the machine follows ports main, a second checkout keeps the build reproducible without changing /usr/ports. A full git checkout with the reference commit can create it with the following commands.
+
+```sh
+git -C /usr/ports worktree add --detach "$HOME/adl-ports" b3d2be46c7dd86b743970d4c3ec4805407556fcb
+export PORTSDIR="$HOME/adl-ports"
+```
+
+From this driver repository, run as your desktop user. The scripts use sudo or doas for the final pkg transaction if necessary. Ports may also require privileges to install missing dependencies. On ZFS, a boot environment taken before the install preserves the current kernel and its matching modules for recovery.
+
+```sh
+sh tools/build-adl-mesa.sh
+sh tools/build-adl-drm.sh --install
+```
+
+Restart applications for Mesa. Reboot normally to activate the installed kernel modules. The kernel package replaces the entire matching drm-612-kmod set, including dmabuf, drm, ttm and i915kms. The installer refuses a package transaction that would remove another package. Both installers keep the resulting package archives in the printed build directory. Use the DRM script without --install for a package-only build, or pass --stage-only to the Mesa script for an isolated Mesa build. FreeBSD and Linuxulator share the kernel changes. Linuxulator and 32-bit graphics userspace require Mesa libraries built for those ABIs.
+
+If mesa-devel is also installed, run Stud with the installed stable compiler explicitly.
+
+```sh
+sh tools/run-stud-glsl.sh --installed-mesa
+```
+
+To restore stock packages as root, run `pkg install -f drm-612-kmod mesa-libs mesa-dri` using the normal configured package repository and reboot. If using a boot environment to roll back, boot the pre-install environment instead.
+
+## Page representation, TTM and synchronization
+
+FreeBSD 15.1 already stores i915 shmem in a native swap-backed vm_object and obtains wired vm_pages through vm_page_grab_valid. The release has a different LinuxKPI page layout than the optional shadow-page design in D58320. Changing that layout in an external KLD would change an ABI shared with the base kernel. The drm-6.12 memory-region selector assigns ordinary integrated system memory to i915_gem_shmem_setup. It selects the TTM system backend for discrete GPUs. An Alder Lake patch that rewrote only the TTM pool would miss these shmem allocations. [Native shmem allocator](https://github.com/freebsd/freebsd-src/blob/3eb35a58c777061124012cd868fda7e47771c022/sys/compat/linuxkpi/common/src/linux_shmemfs.c) · [Region selection](https://github.com/freebsd/drm-kmod/blob/1d054ae55685c45c23aa86541427dfc72afa9ca1/drivers/gpu/drm/i915/intel_memory_region.c) · [D58320](https://reviews.freebsd.org/D58320)
+
+The base LinuxKPI code reverses the bus_dma preparation flags for transfers to and from a device. Bidirectional mappings omit one side of the transfer, and explicit scatter-gather ownership changes have empty implementations. The separate base-source patch corrects both directions, pairs bidirectional pre/post operations, and synchronizes a scatterlist using its existing shared bus-DMA map. Map/unmap still respect DMA_ATTR_SKIP_CPU_SYNC. The i915 GGTT prepare path explicitly passes that flag. This base correction has wider driver coverage and needs testing on DMA hardware, particularly for mappings that bounce. [Base patch](../patches/freebsd-15.1) · [FreeBSD bus_dma(9)](https://man.freebsd.org/cgi/man.cgi?query=bus_dma&sektion=9) · [i915 GGTT DMA flags](https://github.com/freebsd/drm-kmod/blob/1d054ae55685c45c23aa86541427dfc72afa9ca1/drivers/gpu/drm/i915/i915_gem_gtt.c)
+
+The base patch is optional and is installed through the machine's normal custom kernel process. Use a matching 15.1 source checkout and the kernel configuration appropriate to that machine. As a source-tree owner, from this driver repository:
+
+```sh
+patchfile="$PWD/patches/freebsd-15.1/0001-linuxkpi-streaming-dma-sync.patch"
+git -C /usr/src apply --check -p0 "$patchfile" && git -C /usr/src apply -p0 "$patchfile"
+```
+
+Rebuild the kernel and its modules with the same configuration. After installing and booting that kernel, rebuild external LinuxKPI consumers against the same source headers, including the DRM package. The base patch changes inline code and adds a symbol. Keep the kernel and its dependent modules together when reverting. On a stock pkgbase system, both package scripts above work without this optional kernel rebuild.
+
+The FreeBSD dma-buf poll method in this release is a stub. Fence waiting and notification need their own lifetime and wakeup implementation. The observed frame delays have not been traced to this interface. The patch set preserves GPU fence and interrupt ordering and does not change frequency policy.
+
+## Verify the change on hardware
+
+The package jobs run on FreeBSD 15.1 amd64 virtual machines. The PRIME program exercises a real i915 render node after the updated modules have booted. It creates a two-page GPU buffer, exports it read-write and read-only, writes two distinct values, then reads the second page through a nonzero-offset mapping after closing the GEM handle and writer fd.
+
+```sh
+cc -std=gnu11 -Wall -Wextra -Werror -I/usr/local/include/libdrm tests/i915_shmem_prime.c -o /tmp/i915-prime
+/tmp/i915-prime /dev/dri/renderD128
+```
+
+For frame pacing, use the same scene, renderer, resolution, power profile and shader compatibility setting. Record frame times over the same interval after a warm-up. Compare median and 99th-percentile frame times and the number of frames over 33.3 ms. Compare stock and patched DRM with Mesa held fixed, then compare Mesa with DRM held fixed. Record a separate cold-cache run for shader compilation. This distinguishes a change in sustained frame delivery from a change in first-launch compilation. A native package build and the PRIME check do not measure gaming performance.

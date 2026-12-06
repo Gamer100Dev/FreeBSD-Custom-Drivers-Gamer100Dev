@@ -53,6 +53,8 @@ The native driver supports station and monitor interfaces. On association it sen
 
 Build native Mesa 26.2.2 with Intel Iris and ANV fixes. Stud can also opt into a GLSL 1.50 compatibility setting that compiled all 272 captured vertex shaders. [Source findings and FreeBSD build instructions](docs/ALDER-LAKE-MESA.md)
 
+The FreeBSD 15.1 i915 overlay fixes GGTT coverage, native GEM and PRIME mappings, firmware page writes and frontbuffer teardown. The DRM package and optional base LinuxKPI DMA change have separate build instructions. [Kernel changes, installation and rollback](docs/ALDER-LAKE-DRM.md)
+
 ## Source references
 
 - [Firmware files](firmware)
