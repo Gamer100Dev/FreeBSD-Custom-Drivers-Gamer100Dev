@@ -36,7 +36,7 @@ static const struct dma_fence_ops fence_ops = {
 };
 
 static void
-signal_writer(void *arg, int pending __unused)
+signal_test_fence(void *arg, int pending __unused)
 {
 	dma_fence_signal(arg);
 }
@@ -58,7 +58,7 @@ check_poll(int fd, short events, short expected, int seconds)
 }
 
 static int
-test_poll(void)
+test_poll(bool close_pending)
 {
 	struct dma_buf_export_info info = {
 		.exp_name = "adl_poll_test", .ops = &buffer_ops,
@@ -81,7 +81,7 @@ test_poll(void)
 	spin_lock_init(&lock);
 	dma_fence_init(&writer, &fence_ops, &lock, dma_fence_context_alloc(1), 1);
 	dma_fence_init(&reader, &fence_ops, &lock, dma_fence_context_alloc(1), 1);
-	TIMEOUT_TASK_INIT(taskqueue_thread, &signal_task, 0, signal_writer, &writer);
+	TIMEOUT_TASK_INIT(taskqueue_thread, &signal_task, 0, signal_test_fence, &writer);
 	error = check_poll(fd, POLLIN | POLLOUT, POLLIN | POLLOUT, 0);
 	if (error != 0)
 		goto out;
@@ -103,9 +103,17 @@ test_poll(void)
 		error = check_poll(fd, POLLIN | POLLOUT, POLLIN, 0);
 	if (error == 0)
 		error = check_poll(fd, POLLOUT, 0, 0);
+	if (error == 0 && !close_pending) {
+		struct timeout_task finish_reader;
+
+		TIMEOUT_TASK_INIT(taskqueue_thread, &finish_reader, 0, signal_test_fence, &reader);
+		taskqueue_enqueue_timeout(taskqueue_thread, &finish_reader, MAX(1, hz / 10));
+		error = check_poll(fd, POLLOUT, POLLOUT, 4);
+		taskqueue_drain_timeout(taskqueue_thread, &finish_reader);
+	}
 out:
 	taskqueue_drain_timeout(taskqueue_thread, &signal_task);
-	/* Last close while an unsignaled read fence has a write waiter. */
+	/* Exercise last close both before and after the read fence signals. */
 	kern_close(curthread, fd);
 	dma_fence_signal(&reader);
 	dma_fence_put(&reader);
@@ -119,7 +127,15 @@ poll_test_modevent(module_t mod __unused, int event, void *arg __unused)
 {
 	switch (event) {
 	case MOD_LOAD:
-		return (test_poll());
+		{
+			int error = test_poll(true);
+
+			if (error == 0)
+				error = test_poll(false);
+			if (error == 0)
+				printf("adl_poll_test: fence readiness and close passed\n");
+			return (error);
+		}
 	case MOD_UNLOAD:
 		return (0);
 	default:

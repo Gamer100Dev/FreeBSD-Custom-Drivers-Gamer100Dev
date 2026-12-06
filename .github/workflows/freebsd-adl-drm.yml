@@ -46,5 +46,7 @@ jobs:
             test -s "$work/linuxkpi_version.mk"
             cp -R tests/dmabuf_poll /tmp/dmabuf_poll
             make -C /tmp/dmabuf_poll DRMSRC="$work" all
-            kldload /tmp/dmabuf_poll/adl_poll_test.ko
+            obj=$(make -C /tmp/dmabuf_poll DRMSRC="$work" -V .OBJDIR)
+            kldload "$obj/adl_poll_test.ko"
+            dmesg | grep -F "adl_poll_test: fence readiness and close passed"
             kldunload adl_poll_test
