@@ -1,0 +1,87 @@
+diff --git sys/compat/linuxkpi/common/src/linux_compat.c sys/compat/linuxkpi/common/src/linux_compat.c
+index 2fd5029..e35922f 100644
+--- sys/compat/linuxkpi/common/src/linux_compat.c
++++ sys/compat/linuxkpi/common/src/linux_compat.c
+@@ -609,10 +609,20 @@ linux_cdev_pager_ctor(void *handle, vm_ooffset_t size, vm_prot_t prot,
+ 	return (0);
+ }
+ 
++/* Balance a successful driver mmap before giving up its VMA. */
++static void
++linux_cdev_handle_close(struct vm_area_struct *vmap)
++{
++	down_write(&vmap->vm_mm->mmap_sem);
++	if (likely(vmap->vm_ops != NULL))
++		vmap->vm_ops->close(vmap);
++	up_write(&vmap->vm_mm->mmap_sem);
++	linux_cdev_handle_free(vmap);
++}
++
+ static void
+ linux_cdev_pager_dtor(void *handle)
+ {
+-	const struct vm_operations_struct *vm_ops;
+ 	struct vm_area_struct *vmap;
+ 
+ 	vmap = linux_cdev_handle_find(handle);
+@@ -623,14 +633,7 @@ linux_cdev_pager_dtor(void *handle)
+ 	 * other threads from reusing the handle pointer.
+ 	 */
+ 	linux_cdev_handle_remove(vmap);
+-
+-	down_write(&vmap->vm_mm->mmap_sem);
+-	vm_ops = vmap->vm_ops;
+-	if (likely(vm_ops != NULL))
+-		vm_ops->close(vmap);
+-	up_write(&vmap->vm_mm->mmap_sem);
+-
+-	linux_cdev_handle_free(vmap);
++	linux_cdev_handle_close(vmap);
+ }
+ 
+ static struct cdev_pager_ops linux_cdev_pager_ops[2] = {
+@@ -1365,12 +1368,9 @@ linux_file_mmap_single(struct file *fp, const struct file_operations *fop,
+ 		}
+ 		rw_wunlock(&linux_vma_lock);
+ 
+-		if (error != 0) {
+-			/* free allocated VM area struct */
+-			linux_cdev_handle_free(vmap);
+-			/* check for stale VM area struct */
+-			if (error != EEXIST)
+-				return (error);
++		if (error != 0 && error != EEXIST) {
++			linux_cdev_handle_close(vmap);
++			return (error);
+ 		}
+ 
+ 		/* check if there is no fault handler */
+@@ -1384,16 +1384,19 @@ linux_file_mmap_single(struct file *fp, const struct file_operations *fop,
+ 			    td->td_ucred);
+ 		}
+ 
+-		/* check if allocating the VM object failed */
+-		if (*object == NULL) {
+-			if (error == 0) {
+-				/* remove VM area struct from list */
+-				linux_cdev_handle_remove(vmap);
+-				/* free allocated VM area struct */
+-				linux_cdev_handle_free(vmap);
+-			}
+-			return (EINVAL);
++		/*
++		 * A duplicate mmap owns a driver reference even though the
++		 * pager keeps only the original VMA. Keep the new reference
++		 * through pager acquisition, then close that VMA exactly once.
++		 */
++		if (error == EEXIST)
++			linux_cdev_handle_close(vmap);
++		else if (*object == NULL) {
++			linux_cdev_handle_remove(vmap);
++			linux_cdev_handle_close(vmap);
+ 		}
++		if (*object == NULL)
++			return (EINVAL);
+ 	} else {
+ 		struct sglist *sg;
+ 
