@@ -42,12 +42,21 @@ make -C "$PORTSDIR/graphics/mesa-devel" BATCH=yes WRKDIRPREFIX="$work" \
 
 ## The Roblox shader failures
 
-Mesa emits the reported operand-conversion diagnostic in the GLSL front end, before submitting the shader to the GPU. The diagnostic alone does not establish whether the source is invalid for its declared language version or whether Mesa mishandled a legal conversion. For a Rosemary build that includes its shader dump hook, capture the original and rewritten inputs during the failing launch:
+The Stud capture includes 272 distinct vertex sources submitted to Mesa. All declare desktop GLSL 1.50. Replaying them with a surfaceless core OpenGL context on Linux Mesa 25.0.7 (llvmpipe) reproduced the arithmetic diagnostics in 25. The other 247 compiled. The failing shaders generate uniform-buffer array indices of the form `(unsigned_expression) * 1 + 0`. The two unsuffixed literals are signed integers. GLSL 1.50 requires compatible operand types here. The captured files do not enable an extension for implicit signed-to-unsigned conversion. The same 272 unmodified inputs all compiled under Mesa's existing `force_glsl_version=400` setting. The OpenGL front end performs this check before the shader reaches Iris or the GPU. [Mesa conversion rules](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-26.2.2/src/compiler/glsl/glsl_parser_extras.h) · [Khronos GLSL specifications](https://registry.khronos.org/OpenGL/index_gl.php#specs)
+
+To try the result immediately with your installed Mesa, close Stud and its client, then run this as your desktop user:
 
 ```sh
-dump=$(mktemp -d)
-echo "$dump"
-env ROSEMARY_DUMP_SHADERS="$dump" /home/gamer/Stud/build-freebsd/ui/stud-ui
+sh tools/run-stud-glsl.sh
 ```
 
-Keep the failing vertex shader's `#version`, extension directives, declarations and operands around reported lines 94–97. A driver change for that failure needs a reproducible GLSL input and the actual GL context profile. A firmware or clock change cannot make a rejected arithmetic expression compile.
+The launcher runs `/home/gamer/Stud/build-freebsd/ui/stud-ui`, passes through its arguments, sets the option for that process and its children, and uses a separate shader cache. Set `STUD_UI` to select another executable. The option changes the effective language version for other OpenGL shaders in this process too. Launch Stud normally to restore its original compiler settings. A producer-side repair is to emit the unsigned stride and offset as `1u` and `0u`, or emit the index expression directly for identity stride and zero offset.
+
+For a matched performance comparison, use the same shader setting on both native stable Mesa builds:
+
+```sh
+env LD_LIBMAP_DISABLE=1 sh tools/run-stud-glsl.sh
+sh tools/run-adl-mesa.sh "$build" sh tools/run-stud-glsl.sh
+```
+
+The replay measures vertex compilation. It does not exercise program linking, fragment-uniform reflection, Vulkan, or frame presentation. The separate `HeightmapDebugPS` uniform-parser error still needs a matched fragment source and the client's reflection log.
