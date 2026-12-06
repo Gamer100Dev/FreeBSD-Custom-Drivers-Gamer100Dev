@@ -39,3 +39,5 @@ jobs:
               exit 1
             fi
             pkg check -s drm-612-kmod
+            kldload /boot/modules/i915kms.ko
+            kldstat -n i915kms.ko

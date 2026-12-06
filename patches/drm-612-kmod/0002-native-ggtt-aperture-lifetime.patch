@@ -53,7 +53,7 @@ index ea465a5..988cdbe 100644
  
  	drm_fb_helper_fill_info(info, &ifbdev->helper, sizes);
 diff --git drivers/gpu/drm/i915/gt/intel_ggtt.c drivers/gpu/drm/i915/gt/intel_ggtt.c
-index 1170593..6ce8456 100644
+index 1170593..43b7383 100644
 --- drivers/gpu/drm/i915/gt/intel_ggtt.c
 +++ drivers/gpu/drm/i915/gt/intel_ggtt.c
 @@ -35,6 +35,7 @@
@@ -64,7 +64,7 @@ index 1170593..6ce8456 100644
  #endif
  
  static void i915_ggtt_color_adjust(const struct drm_mm_node *node,
-@@ -1041,6 +1042,32 @@ int i915_init_ggtt(struct drm_i915_private *i915)
+@@ -1041,6 +1042,33 @@ int i915_init_ggtt(struct drm_i915_private *i915)
  	return 0;
  }
  
@@ -75,8 +75,9 @@ index 1170593..6ce8456 100644
 +	size_t size = ggtt->mappable_end;
 +	int error;
 +
-+	/* LMEM framebuffers are mapped through a different physical resource. */
-+	if (HAS_LMEM(ggtt->vm.i915) || size == 0)
++	/* A local-memory or stolen-memory BAR can back fbdev separately. */
++	if (HAS_LMEM(ggtt->vm.i915) || HAS_LMEMBAR_SMEM_STOLEN(ggtt->vm.i915) ||
++	    size == 0)
 +		return 0;
 +	if (!base || ((base | size) & (PAGE_SIZE - 1)) ||
 +	    size > resource_size(&ggtt->gmadr) || base + size < base)
@@ -97,7 +98,7 @@ index 1170593..6ce8456 100644
  static void ggtt_cleanup_hw(struct i915_ggtt *ggtt)
  {
  	struct i915_vma *vma, *vn;
-@@ -1080,6 +1107,16 @@ static void ggtt_cleanup_hw(struct i915_ggtt *ggtt)
+@@ -1080,6 +1108,16 @@ static void ggtt_cleanup_hw(struct i915_ggtt *ggtt)
  
  	if (ggtt->iomap.size)
  		io_mapping_fini(&ggtt->iomap);
