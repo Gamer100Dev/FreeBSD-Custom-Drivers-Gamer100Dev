@@ -1,0 +1,43 @@
+diff --git drivers/gpu/drm/i915/display/intel_vblank.c drivers/gpu/drm/i915/display/intel_vblank.c
+index 49fc743..d4f5832 100644
+--- drivers/gpu/drm/i915/display/intel_vblank.c
++++ drivers/gpu/drm/i915/display/intel_vblank.c
+@@ -324,6 +324,20 @@ static void intel_vblank_section_exit(struct intel_display *display)
+ }
+ #endif
+ 
++/* Bound the scanline read with samples of the current monotonic time. */
++static ktime_t intel_scanout_timestamp(void)
++{
++#ifdef __FreeBSD__
++	struct timespec ts;
++
++	/* FreeBSD 15.1 LinuxKPI ktime_get() returns cached uptime. */
++	nanouptime(&ts);
++	return timespec_to_ktime(ts);
++#else
++	return ktime_get();
++#endif
++}
++
+ static bool i915_get_crtc_scanoutpos(struct drm_crtc *_crtc,
+ 				     bool in_vblank_irq,
+ 				     int *vpos, int *hpos,
+@@ -366,7 +380,7 @@ static bool i915_get_crtc_scanoutpos(struct drm_crtc *_crtc,
+ 
+ 	/* Get optional system timestamp before query. */
+ 	if (stime)
+-		*stime = ktime_get();
++		*stime = intel_scanout_timestamp();
+ 
+ 	if (crtc->mode_flags & I915_MODE_FLAG_VRR) {
+ 		int scanlines = intel_crtc_scanlines_since_frame_timestamp(crtc);
+@@ -424,7 +438,7 @@ static bool i915_get_crtc_scanoutpos(struct drm_crtc *_crtc,
+ 
+ 	/* Get optional system timestamp after query. */
+ 	if (etime)
+-		*etime = ktime_get();
++		*etime = intel_scanout_timestamp();
+ 
+ 	/* preempt_enable_rt() should go right here in PREEMPT_RT patchset. */
+ 
