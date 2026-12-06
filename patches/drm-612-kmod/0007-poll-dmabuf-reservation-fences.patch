@@ -1,0 +1,165 @@
+diff --git drivers/dma-buf/dma-buf.c drivers/dma-buf/dma-buf.c
+index 9720d7c..bb1c94a 100644
+--- drivers/dma-buf/dma-buf.c
++++ drivers/dma-buf/dma-buf.c
+@@ -41,6 +41,9 @@ __FBSDID("$FreeBSD$");
+ #include <sys/fcntl.h>
+ #include <sys/file.h>
+ #include <sys/filio.h>
++#include <sys/poll.h>
++#include <sys/selinfo.h>
++#include <sys/taskqueue.h>
+ #include <sys/unistd.h>
+ #include <sys/capsicum.h>
+ 
+@@ -108,6 +111,47 @@ struct fileops dma_buf_fileops  = {
+ 
+ #define fp_is_db(fp) ((fp)->f_ops == &dma_buf_fileops)
+ 
++struct dma_buf_bsd_watch {
++	struct dma_fence_cb cb;
++	struct dma_fence *fence;
++	struct task *notify;
++};
++
++struct dma_buf_bsd_poll {
++	struct selinfo sel;
++	struct task notify;
++	struct dma_buf_bsd_watch reader, writer;
++};
++
++static void
++dma_buf_poll_unwatch(struct dma_buf_bsd_watch *watch)
++{
++	if (watch->fence != NULL) {
++		/* The fence lock also serializes with a callback already running. */
++		dma_fence_remove_callback(watch->fence, &watch->cb);
++		dma_fence_put(watch->fence);
++		watch->fence = NULL;
++	}
++}
++
++static void
++dma_buf_poll_notify(void *arg, int pending __unused)
++{
++	struct dma_buf_bsd_poll *p = arg;
++
++	selwakeup(&p->sel);
++}
++
++static void
++dma_buf_poll_signaled(struct dma_fence *fence __unused, struct dma_fence_cb *cb)
++{
++	struct dma_buf_bsd_watch *watch =
++	    container_of(cb, struct dma_buf_bsd_watch, cb);
++
++	/* Drop out of the signaling driver's fence lock before waking pollers. */
++	taskqueue_enqueue(taskqueue_fast, watch->notify);
++}
++
+ static int
+ dma_buf_close(struct file *fp, struct thread *td)
+ {
+@@ -124,6 +168,16 @@ dma_buf_close(struct file *fp, struct thread *td)
+ 		return (0);
+ 	}
+ 
++	if (db->bsd_poll != NULL) {
++		struct dma_buf_bsd_poll *p = db->bsd_poll;
++
++		dma_buf_poll_unwatch(&p->reader);
++		dma_buf_poll_unwatch(&p->writer);
++		taskqueue_drain(taskqueue_fast, &p->notify);
++		seldrain(&p->sel);
++		free(p, M_DMABUF);
++	}
++
+ 	MPASS(db->cb_shared.active == 0);
+ 	MPASS(db->cb_excl.active == 0);
+ 
+@@ -231,12 +285,69 @@ dma_buf_seek(struct file *fp, off_t offset, int whence, struct thread *td)
+ 	return (0);
+ }
+ 
++/*
++ * The poller is registered before this second scan. Arm one outstanding
++ * fence per direction; on wakeup the poll syscall checks the whole set again.
++ * db->lock serializes slot reuse. Only poll and final close change the slots.
++ */
++static int
++dma_buf_poll_watch(struct dma_buf *db, struct dma_buf_bsd_watch *watch,
++    enum dma_resv_usage usage, int events)
++{
++	struct dma_resv_iter cursor;
++	struct dma_fence *fence;
++	int ready = events;
++
++	dma_resv_iter_begin(&cursor, db->resv, usage);
++	dma_resv_for_each_fence_unlocked(&cursor, fence) {
++		if (watch->fence != fence) {
++			dma_buf_poll_unwatch(watch);
++			if (dma_fence_add_callback(fence, &watch->cb,
++			    dma_buf_poll_signaled) != 0)
++				continue;	/* Already signaled. */
++			watch->fence = dma_fence_get(fence);
++		}
++		ready = 0;
++		break;
++	}
++	dma_resv_iter_end(&cursor);
++	if (ready != 0)
++		dma_buf_poll_unwatch(watch);
++	return (ready);
++}
++
+ static int
+-dma_buf_poll(struct file *fp, int events,
+-	     struct ucred *active_cred, struct thread *td)
++dma_buf_poll(struct file *fp, int events, struct ucred *cred __unused,
++    struct thread *td)
+ {
+-	// TODO: implement this when we need it (mostly used for cross-device fence sync)
+-	return (ENOTSUP);
++	struct dma_buf *db = fp->f_data;
++	struct dma_buf_bsd_poll *p;
++	int rd = events & (POLLIN | POLLRDNORM);
++	int wr = events & (POLLOUT | POLLWRNORM);
++	int ready = 0;
++
++	if (rd && dma_resv_test_signaled(db->resv, dma_resv_usage_rw(false)))
++		ready |= rd;
++	if (wr && dma_resv_test_signaled(db->resv, dma_resv_usage_rw(true)))
++		ready |= wr;
++	if (ready != 0 || (rd | wr) == 0)
++		return (ready);
++
++	mutex_lock(&db->lock);
++	p = db->bsd_poll;
++	if (p == NULL) {
++		p = malloc(sizeof(*p), M_DMABUF, M_WAITOK | M_ZERO);
++		TASK_INIT(&p->notify, 0, dma_buf_poll_notify, p);
++		p->reader.notify = p->writer.notify = &p->notify;
++		db->bsd_poll = p;
++	}
++	selrecord(td, &p->sel);
++	if (rd)
++		ready |= dma_buf_poll_watch(db, &p->reader, dma_resv_usage_rw(false), rd);
++	if (wr)
++		ready |= dma_buf_poll_watch(db, &p->writer, dma_resv_usage_rw(true), wr);
++	mutex_unlock(&db->lock);
++	return (ready);
+ }
+ 
+ static long
+diff --git linuxkpi/gplv2/include/linux/dma-buf.h linuxkpi/gplv2/include/linux/dma-buf.h
+index 2a4c849..5d9a009 100644
+--- linuxkpi/gplv2/include/linux/dma-buf.h
++++ linuxkpi/gplv2/include/linux/dma-buf.h
+@@ -131,6 +131,7 @@ struct dma_buf {
+ 
+ 	/* Immutable while exported; the exporter owns the backing reference. */
+ 	struct vm_object *bsd_mmap_object;
++	struct dma_buf_bsd_poll *bsd_poll;
+ };
+ 
+ struct dma_buf_attachment {

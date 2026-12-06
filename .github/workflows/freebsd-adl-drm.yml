@@ -6,6 +6,7 @@ on:
       - ".github/workflows/freebsd-adl-drm.yml"
       - "tools/build-adl-drm.sh"
       - "patches/drm-612-kmod/**"
+      - "tests/dmabuf_poll/**"
 jobs:
   package:
     runs-on: ubuntu-latest
@@ -41,3 +42,9 @@ jobs:
             pkg check -s drm-612-kmod
             kldload /boot/modules/i915kms.ko
             kldstat -n i915kms.ko
+            work=$(find /tmp/adl-kmod -type d -name drm-kmod-drm_v6.12.110_1 -print -quit)
+            test -s "$work/linuxkpi_version.mk"
+            cp -R tests/dmabuf_poll /tmp/dmabuf_poll
+            make -C /tmp/dmabuf_poll DRMSRC="$work" all
+            kldload /tmp/dmabuf_poll/adl_poll_test.ko
+            kldunload adl_poll_test
