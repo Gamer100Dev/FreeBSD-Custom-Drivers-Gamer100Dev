@@ -1,17 +1,19 @@
 diff --git drivers/gpu/drm/i915/gem/i915_gem_mman.c drivers/gpu/drm/i915/gem/i915_gem_mman.c
-index dc54c4b..1fc832a 100644
+index dc54c4b..6063266 100644
 --- drivers/gpu/drm/i915/gem/i915_gem_mman.c
 +++ drivers/gpu/drm/i915/gem/i915_gem_mman.c
-@@ -28,7 +28,7 @@
+@@ -27,8 +27,9 @@
+ #include "i915_vma.h"
  
  #ifdef __FreeBSD__
++#include <sys/mman.h>
  #include <sys/proc.h>
 -#include <sys/resourcevar.h>	/* for lim_cur_proc */
 +#include <vm/vm_extern.h>
  #include <vm/vm.h>
  #include <vm/vm_map.h>
  #include <vm/vm_object.h>
-@@ -80,10 +80,7 @@ i915_gem_mmap_ioctl(struct drm_device *dev, void *data,
+@@ -80,10 +81,7 @@ i915_gem_mmap_ioctl(struct drm_device *dev, void *data,
  #ifdef __FreeBSD__
  	vm_offset_t addr;
  	vm_object_t vmobj;
@@ -23,7 +25,7 @@ index dc54c4b..1fc832a 100644
  #else
  	unsigned long addr;
  #endif
-@@ -144,29 +141,28 @@ i915_gem_mmap_ioctl(struct drm_device *dev, void *data,
+@@ -144,29 +142,28 @@ i915_gem_mmap_ioctl(struct drm_device *dev, void *data,
  			goto err;
  	}
  #else
@@ -71,7 +73,7 @@ index dc54c4b..1fc832a 100644
  		VM_OBJECT_WLOCK(vmobj);
  		if (vm_object_set_memattr(vmobj, VM_MEMATTR_WRITE_COMBINING) != KERN_SUCCESS) {
  #if __FreeBSD_version >= 1500038
-@@ -183,14 +179,6 @@ i915_gem_mmap_ioctl(struct drm_device *dev, void *data,
+@@ -183,14 +180,6 @@ i915_gem_mmap_ioctl(struct drm_device *dev, void *data,
  		VM_OBJECT_WUNLOCK(vmobj);
  	}
  

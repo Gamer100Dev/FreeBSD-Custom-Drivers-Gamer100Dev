@@ -1,0 +1,102 @@
+diff --git drivers/gpu/drm/i915/gem/i915_gem_shmem.c drivers/gpu/drm/i915/gem/i915_gem_shmem.c
+index 8678966..0c6f169 100644
+--- drivers/gpu/drm/i915/gem/i915_gem_shmem.c
++++ drivers/gpu/drm/i915/gem/i915_gem_shmem.c
+@@ -515,9 +515,10 @@ shmem_pwrite(struct drm_i915_gem_object *obj,
+ 	do {
+ 		unsigned int len, unwritten;
+ 		struct folio *folio;
+-		void *data, *vaddr;
+-		int err;
++		void *vaddr;
+ #ifdef __linux__
++		void *data;
++		int err;
+ 		char __maybe_unused c;
+ #endif
+ 
+@@ -526,9 +527,9 @@ shmem_pwrite(struct drm_i915_gem_object *obj,
+ 			len = remain;
+ 
+ #ifdef __FreeBSD__
+-		(void)data;
+-		(void)err;
+ 		folio = shmem_read_folio_gfp(mapping, OFF_TO_IDX(pos), 0);
++		if (IS_ERR(folio))
++			return PTR_ERR(folio);
+ #else
+ 		/* Prefault the user page to reduce potential recursion */
+ 		err = __get_user(c, user_data);
+@@ -557,6 +558,8 @@ shmem_pwrite(struct drm_i915_gem_object *obj,
+ 		if (err < 0)
+ 			return err;
+ #else
++		if (len != unwritten)
++			folio_mark_dirty(folio);
+ 		folio_put(folio);
+ #endif
+ 
+@@ -731,8 +734,8 @@ i915_gem_object_create_shmem_from_data(struct drm_i915_private *i915,
+ 				       const void *data, resource_size_t size)
+ {
+ 	struct drm_i915_gem_object *obj;
+-	struct file *file;
+ #ifdef __linux__
++	struct file *file;
+ 	const struct address_space_operations *aops;
+ #endif
+ 	loff_t pos;
+@@ -745,25 +748,28 @@ i915_gem_object_create_shmem_from_data(struct drm_i915_private *i915,
+ 
+ 	GEM_BUG_ON(obj->write_domain != I915_GEM_DOMAIN_CPU);
+ 
+-	file = obj->base.filp;
+ #ifdef __linux__
++	file = obj->base.filp;
+ 	aops = file->f_mapping->a_ops;
+ #endif
+ 	pos = 0;
+ 	do {
+ 		unsigned int len = min_t(typeof(size), size, PAGE_SIZE);
+ 		struct folio *folio;
++#ifdef __linux__
+ 		void *fsdata;
+ 
+-#ifdef __linux__
+ 		err = aops->write_begin(file, file->f_mapping, pos, len,
+ 					&folio, &fsdata);
+ 		if (err < 0)
+ 			goto fail;
+ #elif defined(__FreeBSD__)
+-		(void)err;
+-		(void)fsdata;
+-		folio = shmem_read_folio_gfp(obj->base.filp->f_shmem, OFF_TO_IDX(pos), 0);
++		folio = shmem_read_folio_gfp(obj->base.filp->f_shmem,
++					    OFF_TO_IDX(pos), 0);
++		if (IS_ERR(folio)) {
++			err = PTR_ERR(folio);
++			goto fail;
++		}
+ #endif
+ 
+ 		memcpy_to_folio(folio, offset_in_folio(folio, pos), data, len);
+@@ -774,6 +780,7 @@ i915_gem_object_create_shmem_from_data(struct drm_i915_private *i915,
+ 		if (err < 0)
+ 			goto fail;
+ #elif defined(__FreeBSD__)
++		folio_mark_dirty(folio);
+ 		folio_put(folio);
+ #endif
+ 
+@@ -784,11 +791,9 @@ i915_gem_object_create_shmem_from_data(struct drm_i915_private *i915,
+ 
+ 	return obj;
+ 
+-#ifdef __linux__
+ fail:
+ 	i915_gem_object_put(obj);
+ 	return ERR_PTR(err);
+-#endif
+ }
+ 
+ static int init_shmem(struct intel_memory_region *mem)
