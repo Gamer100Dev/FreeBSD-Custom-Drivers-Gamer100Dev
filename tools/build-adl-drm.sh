@@ -29,8 +29,13 @@ portmake() {
 echo "Build directory: $work"
 portmake patch
 src=$(portmake -V '${WRKSRC}')
-(cd "$src" && git apply --no-index -p0 --check "$repo"/patches/drm-612-kmod/*.patch &&
-    git apply --no-index -p0 "$repo"/patches/drm-612-kmod/*.patch)
+# Later patches extend file operations introduced by earlier patches.
+(
+    cd "$src"
+    for patch in "$repo"/patches/drm-612-kmod/*.patch; do
+        git apply --no-index -p0 "$patch"
+    done
+)
 portmake package
 archive=$(portmake -V '${WRKDIR_PKGFILE}')
 test -s "$archive"
