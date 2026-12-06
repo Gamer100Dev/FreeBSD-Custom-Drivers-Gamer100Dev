@@ -26,6 +26,7 @@ jobs:
             pkg install -y git
           run: |
             set -eu
+            git config --global --add safe.directory "$PWD"
             export PORTSDIR=/tmp/mesa-ports
             mkdir -p "$PORTSDIR"
             fetch -o /tmp/ports.tar.gz https://codeload.github.com/freebsd/freebsd-ports/tar.gz/b3d2be46c7dd86b743970d4c3ec4805407556fcb
@@ -39,6 +40,17 @@ jobs:
             OPTIONS_UNSET_FORCE+= crocus i915 llvmpipe panfrost r300 r600 radeonsi svga radv swrast_vk
             .endif
             EOF
+            for port in mesa-libs mesa-dri; do
+              make -C "$PORTSDIR/graphics/$port" -V '${PKG_DEPENDS} ${FETCH_DEPENDS} ${EXTRACT_DEPENDS} ${PATCH_DEPENDS} ${BUILD_DEPENDS} ${LIB_DEPENDS} ${RUN_DEPENDS}'
+            done | tr ' ' '\n' | awk -F: 'NF >= 2 {print $2}' | sort -u > /tmp/mesa-deps
+            while IFS= read -r dep; do
+              case "$dep" in
+                *@*) make -C "$PORTSDIR/${dep%@*}" FLAVOR="${dep#*@}" -V '${PKGBASE}' ;;
+                *) make -C "$PORTSDIR/$dep" -V '${PKGBASE}' ;;
+              esac
+            done < /tmp/mesa-deps > /tmp/mesa-packages
+            sort -u /tmp/mesa-packages | xargs pkg install -y
+            pkg clean -ay
             sh tools/build-adl-mesa.sh /tmp/mesa-builds
             set -- /tmp/mesa-builds/26.2.2.*
             sh tools/run-adl-mesa.sh "$1" sh -ec '
