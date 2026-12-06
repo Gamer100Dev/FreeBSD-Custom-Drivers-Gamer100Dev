@@ -64,6 +64,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test MT7902 fixed transmit rates
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tests/mt7902_txrate_test.c -o /tmp/mt7902_txrate_test
+          /tmp/mt7902_txrate_test
       - name: Test shared MT7902 RX descriptor parser
         run: |
           cc -std=c11 -Wall -Wextra -Werror -I sys/dev/mt76/mt7902 \

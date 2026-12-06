@@ -19,6 +19,7 @@
 
 #include "if_mt7902_native.h"
 #include "mt7902_native_ba.h"
+#include "mt7902_native_txrate.h"
 
 #include <net80211/ieee80211_freebsd.h>
 #include <net80211/ieee80211_var.h>
@@ -1412,12 +1413,6 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	struct mt7902_wtbl_vht wtbl_vht;
 	struct mt7902_wtbl_hdr_trans wtbl_hdr_trans;
 	struct mt7902_wtbl_smps wtbl_smps;
-	static const uint8_t legacy_rates[] = {
-		2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108
-	};
-	static const uint8_t legacy_hw_rates[] = {
-		10, 20, 55, 110, 11, 15, 10, 14, 9, 13, 8, 12
-	};
 	uint8_t peer[IEEE80211_ADDR_LEN], rate, phy_type, peer_channel;
 	uint16_t aid, supp_rates, basic_rates, legacy, beacon_interval;
 	uint8_t dtim_period;
@@ -1624,20 +1619,14 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 	for (i = 0; i < ni->ni_rates.rs_nrates; i++) {
 		rate_basic = (ni->ni_rates.rs_rates[i] & 0x80) != 0;
 		rate = ni->ni_rates.rs_rates[i] & 0x7f;
-		for (j = 0; j < nitems(legacy_rates); j++) {
-			if (legacy_rates[j] != rate)
-				continue;
-			if (band2) {
-				supp_rates |= (uint16_t)(1U << j);
-				if (rate_basic)
-					basic_rates |= (uint16_t)(1U << j);
-			} else if (j >= 4) {
-				supp_rates |= (uint16_t)(1U << (j - 4));
-				if (rate_basic)
-					basic_rates |= (uint16_t)(1U << (j - 4));
-			}
-			break;
-		}
+		j = mt7902_legacy_rate_index(rate);
+		if (j < 0 || (!band2 && j < MT7902_FIRST_OFDM))
+			continue;
+		if (!band2)
+			j -= MT7902_FIRST_OFDM;
+		supp_rates |= (uint16_t)(1U << j);
+		if (rate_basic)
+			basic_rates |= (uint16_t)(1U << j);
 	}
 	if (band2)
 		legacy = (supp_rates & MT7902_RA_LEGACY_CCK) |
@@ -1649,32 +1638,6 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		phy_type |= MT7902_PHY_TYPE_HT;
 	if (peer_vht)
 		phy_type |= MT7902_PHY_TYPE_VHT;
-
-	/*
-	 * Pick the first AP-advertised basic rate for management/multicast
-	 * frames. Connac2 encodes mode in bits 9:6 and rate index in bits 5:0.
-	 * Keep CCK mode 0 for 2.4 GHz CCK rates; all OFDM rates use mode 1.
-	 */
-	{
-		uint16_t tx_basic;
-		int n_basic;
-
-		tx_basic = 0;
-		n_basic = band2 ? 12 : 8;
-		for (j = 0; j < n_basic; j++) {
-			if ((basic_rates & (1U << j)) == 0)
-				continue;
-			tx_basic = legacy_hw_rates[band2 ? j : j + 4];
-			if (!band2 || j >= 4)
-				tx_basic |= (1U << 6); /* OFDM */
-			break;
-		}
-		if (tx_basic == 0)
-			tx_basic = band2 ? 10 : ((1U << 6) | 11);
-		mtx_lock(&sc->mtx);
-		sc->station_basic_rate = tx_basic;
-		mtx_unlock(&sc->mtx);
-	}
 
 	bzero(&phy, sizeof(phy));
 	phy.tag = htole16(MT7902_STA_REC_PHY);
@@ -1855,6 +1818,8 @@ mt7902_link_update(struct ieee80211vap *vap, struct ieee80211_node *ni,
 		sc->station_node = ieee80211_ref_node(ni);
 		sc->station_linked = 1;
 		sc->station_aid = aid;
+		sc->station_basic_rate = mt7902_lowest_basic_rate(basic_rates,
+		    band2);
 		sc->station_vht_opmode = peer_vht ? state.vht_opmode : -1;
 		mtx_unlock(&sc->mtx);
 		if (old_ni != NULL)
@@ -2182,11 +2147,7 @@ static int
 mt7902_raw_params_supported(const struct ieee80211_bpf_params *params,
 	struct mbuf *m)
 {
-	static const uint8_t rates[] = {
-		2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108
-	};
 	struct ieee80211_frame_min wh;
-	unsigned int i;
 
 	if (params == NULL)
 		return (1);
@@ -2207,13 +2168,9 @@ mt7902_raw_params_supported(const struct ieee80211_bpf_params *params,
 	    params->ibp_rate2 != 0 || params->ibp_try3 != 0 ||
 	    params->ibp_rate3 != 0)
 		return (0);
-	if (params->ibp_rate0 != 0) {
-		for (i = 0; i < nitems(rates); i++)
-			if (params->ibp_rate0 == rates[i])
-				break;
-		if (i == nitems(rates))
-			return (0);
-	}
+	if (params->ibp_rate0 != 0 &&
+	    mt7902_legacy_rate_index(params->ibp_rate0) < 0)
+		return (0);
 	if ((params->ibp_flags & IEEE80211_BPF_NOACK) != 0) {
 		if (m == NULL || m->m_pkthdr.len < sizeof(wh))
 			return (0);
@@ -2394,19 +2351,14 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	struct mbuf *m, *m2;
 	bus_dma_segment_t tx_segs[MT7902_TXP_MAX_SEGS];
 	uint8_t tx_dump[64];
-	uint32_t *txwi, fc, val, control, rate;
+	uint32_t *txwi, fc, val, control;
 	size_t len, hdrlen, qos_offset;
-	uint16_t tx_basic_rate, qos_control, seq_control, msdu_id;
-	uint8_t current_band, current_channel, tid, frag_idx;
+	uint16_t qos_control, seq_control, msdu_id;
+	uint8_t tx_basic_rate, current_band, current_channel, tid, frag_idx;
 	int idx, queue, i, debug, crypto_hdrlen, error, tx_nsegs;
-	bool fixed_rate, station_linked, more_frag, has_tx_params, noack;
+	int fixed_rate_code;
+	bool station_linked, more_frag, has_tx_params, noack;
 	bool scanning;
-	static const uint8_t raw_rates[] = {
-		2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108
-	};
-	static const uint8_t raw_hw_rates[] = {
-		10, 20, 55, 110, 11, 15, 10, 14, 9, 13, 8, 12
-	};
 
 	m = *mp;
 	has_tx_params = ieee80211_get_xmit_params(m, &tx_params) == 0;
@@ -2519,6 +2471,15 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	debug = sc->rx_debug;
 	scanning = sc->scan_active;
 	mtx_unlock(&sc->mtx);
+
+	/*
+	 * Preserve net80211's EAPOL classification across crypto header
+	 * replacement and DMA defragmentation.
+	 */
+	fixed_rate_code = mt7902_fixed_txrate((fc & 0x000c) == 0x0008,
+	    ETHER_IS_MULTICAST(wh.i_addr1), (m->m_flags & M_EAPOL) != 0,
+	    has_tx_params ? tx_params.ibp_rate0 : 0,
+	    station_linked ? tx_basic_rate : 0, current_band != 5);
 
 	/*
 	 * Check for a reusable WFDMA slot before changing the packet. In
@@ -2636,10 +2597,7 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	    ((uint32_t)frag_idx << MT7902_TXD_FRAG_SHIFT);
 	if (ETHER_IS_MULTICAST(wh.i_addr1))
 		val |= 1U << 10;
-	fixed_rate = (fc & 0x000c) != 0x0008 ||
-	    ETHER_IS_MULTICAST(wh.i_addr1) ||
-	    (has_tx_params && tx_params.ibp_rate0 != 0);
-	if (fixed_rate)
+	if (fixed_rate_code >= 0)
 		val |= MT7902_TXD_FIX_RATE;
 	txwi[2] = htole32(val);
 	val = MT7902_TXD_RETRY;
@@ -2651,32 +2609,11 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 	txwi[4] = 0;
 	txwi[5] = 0;
 	txwi[6] = 0;
-	/*
-	 * Connac2 MT_TX_RATE_MODE / MT_TX_RATE_IDX live in TXD6[29:16].
-	 * Prefer an explicit BPF rate, then the AP's negotiated basic rate,
-	 * then the 1 Mbps CCK / 6 Mbps OFDM default for unassociated operation.
-	 */
-	if (fixed_rate) {
-		rate = 0;
-		if (has_tx_params && tx_params.ibp_rate0 != 0) {
-			for (i = 0; i < nitems(raw_rates); i++) {
-				if (tx_params.ibp_rate0 != raw_rates[i])
-					continue;
-				rate = raw_hw_rates[i];
-				if (i >= 4)
-					rate |= 1U << 6; /* OFDM */
-				break;
-			}
-		}
-		if (rate == 0)
-			rate = tx_basic_rate;
-		if (rate == 0)
-			rate = current_band == 5 ?
-			    ((1U << 6) | 11U) : 10U;
+	if (fixed_rate_code >= 0) {
 		txwi[2] |= htole32(MT7902_TXD_HTC_VALID);
 		txwi[3] |= htole32(MT7902_TXD_BA_DISABLE);
-		txwi[6] = htole32((rate << MT7902_TXD6_TX_RATE_SHIFT) |
-		    MT7902_TXD6_FIXED_BW);
+		txwi[6] = htole32(((uint32_t)fixed_rate_code <<
+		    MT7902_TXD6_TX_RATE_SHIFT) | MT7902_TXD6_FIXED_BW);
 	}
 	txwi[7] = htole32((((fc & 0x0c) >> 2) << 20) |
 	    (((fc & 0xf0) >> 4) << 16));
@@ -2707,7 +2644,7 @@ mt7902_tx_one(struct mt7902_softc *sc, struct mbuf **mp,
 		    has_tx_params ? (unsigned int)tx_params.ibp_rate0 : 0U,
 		    has_tx_params ? (unsigned int)tx_params.ibp_try0 : 0U,
 		    has_tx_params ? (unsigned int)tx_params.ibp_flags : 0U,
-		    (unsigned int)noack, (unsigned int)fixed_rate,
+		    (unsigned int)noack, (unsigned int)(fixed_rate_code >= 0),
 		    le32toh(txwi[6]), wh.i_addr1, ":", wh.i_addr2, ":",
 		    wh.i_addr3, ":", tx_dump, " ",
 		    le32toh(txwi[0]), le32toh(txwi[1]), le32toh(txwi[2]),

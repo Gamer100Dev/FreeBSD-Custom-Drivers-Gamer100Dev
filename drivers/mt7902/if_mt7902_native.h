@@ -461,7 +461,7 @@ struct mt7902_softc {
 	int			rx_running;
 	int			station_linked;
 	uint16_t		station_aid;
-	uint16_t		station_basic_rate;
+	uint8_t			station_basic_rate; /* 500 Kbit/s units, 0 if unknown */
 	int			station_vht_opmode;
 	uint8_t		macaddr[IEEE80211_ADDR_LEN];
 	struct mt7902_nic_caps nic_caps;
