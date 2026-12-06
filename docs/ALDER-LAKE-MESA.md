@@ -65,4 +65,12 @@ env LD_LIBMAP_DISABLE=1 sh tools/run-stud-glsl.sh
 sh tools/run-adl-mesa.sh "$build" sh tools/run-stud-glsl.sh
 ```
 
+For an independent regression check with the staged libraries, the following program compiles 14 synthetic shaders twice. It covers both operand orders, strict rejection on other GLSL versions, and signed variables, negative values, vectors and other operators. It returns zero if all expected compile statuses match. It requires EGL development headers and a surfaceless desktop GL 3.3 context.
+
+```sh
+cc -std=c99 -I/usr/local/include tests/mesa_glsl_uint_literals.c -L/usr/local/lib -lEGL -o "$build/test-uint-literals"
+sh tools/run-adl-mesa.sh "$build" env MESA_SHADER_CACHE_DISABLE=true allow_glsl_150_uint_literals=false "$build/test-uint-literals" off
+sh tools/run-adl-mesa.sh "$build" env MESA_SHADER_CACHE_DISABLE=true allow_glsl_150_uint_literals=true "$build/test-uint-literals" on
+```
+
 The replay measures vertex compilation. It does not exercise program linking, fragment-uniform reflection, Vulkan, or frame presentation. The separate `HeightmapDebugPS` uniform-parser error still needs a matched fragment source and the client's reflection log.

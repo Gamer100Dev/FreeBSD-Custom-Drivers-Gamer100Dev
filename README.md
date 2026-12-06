@@ -51,7 +51,7 @@ The native driver supports station and monitor interfaces. On association it sen
 
 ## Intel Alder Lake graphics
 
-Build and compare native Iris OpenGL and ANV Vulkan libraries with two i915 fixes against Mesa 26.2.2. [Source findings and FreeBSD build instructions](docs/ALDER-LAKE-MESA.md)
+Build native Mesa 26.2.2 with Intel Iris and ANV fixes. Stud can also opt into a GLSL 1.50 compatibility setting that compiled all 272 captured vertex shaders. [Source findings and FreeBSD build instructions](docs/ALDER-LAKE-MESA.md)
 
 ## Source references
 
