@@ -1,6 +1,6 @@
 # FreeBSD Custom Drivers — Gamer100Dev
 
-FreeBSD kernel drivers for MediaTek MT7902 Wi-Fi and Bluetooth, Realtek RTL8822BU USB Wi-Fi, and wired Sony Sixaxis/DualShock 3 controllers.
+FreeBSD kernel drivers for Intel Alder Lake graphics, MediaTek MT7902 Wi-Fi and Bluetooth, Realtek RTL8822BU USB Wi-Fi, and wired Sony Sixaxis/DualShock 3 controllers.
 
 ## Drivers
 
@@ -50,6 +50,8 @@ The installer places `if_rtw88_native.ko` in `/boot/modules` and installs the rc
 The native driver supports station and monitor interfaces. On association it sends the AP's negotiated legacy CCK/OFDM rate mask to firmware for data-rate selection. Management and EAPOL frames retain conservative fixed rates. USB TX aggregation, HT/VHT negotiation, AMPDU, hardware crypto offload and full transmit-status feedback remain open work. [Native RTW88 implementation status](docs/NATIVE-RTW88-STATUS.md)
 
 ## Intel Alder Lake graphics
+
+[DRM-NATIVE r023 for FreeBSD 15.2 amd64](drivers/i915/README.md) includes the Intel i915, DRM, DMA-BUF and TTM sources, matching FreeBSD kernel patch, build script and tested Alder Lake-P boot settings. Build it separately from the top-level CMake targets. Keep the 15.1 overlay below separate.
 
 Build native Mesa 26.2.2 with Intel Iris and ANV fixes. Stud can also opt into a GLSL 1.50 compatibility setting that compiled all 272 captured vertex shaders. [Source findings and FreeBSD build instructions](docs/ALDER-LAKE-MESA.md)
 

@@ -1,0 +1,1517 @@
+diff --git a/sys/compat/linuxkpi/common/include/linux/bottom_half.h b/sys/compat/linuxkpi/common/include/linux/bottom_half.h
+index 12b170845..417082357 100644
+--- a/sys/compat/linuxkpi/common/include/linux/bottom_half.h
++++ b/sys/compat/linuxkpi/common/include/linux/bottom_half.h
+@@ -26,7 +26,14 @@
+ #ifndef _LINUXKPI_LINUX_BOTTOM_HALF_H_
+ #define	_LINUXKPI_LINUX_BOTTOM_HALF_H_
+ 
++#ifdef DRM_NATIVE_FREEBSD
++#include <sys/proc.h>
++#include <sys/sched.h>
++static inline void local_bh_enable(void) { sched_unpin(); }
++static inline void local_bh_disable(void) { sched_pin(); }
++#else
+ extern void local_bh_enable(void);
+ extern void local_bh_disable(void);
++#endif
+ 
+ #endif					/* _LINUXKPI_LINUX_BOTTOM_HALF_H_ */
+diff --git a/sys/compat/linuxkpi/common/include/linux/interrupt.h b/sys/compat/linuxkpi/common/include/linux/interrupt.h
+index 4dd88c217..2ce358847 100644
+--- a/sys/compat/linuxkpi/common/include/linux/interrupt.h
++++ b/sys/compat/linuxkpi/common/include/linux/interrupt.h
+@@ -169,6 +169,7 @@ struct tasklet_struct {
+ 	unsigned long data;
+ 	tasklet_callback_t *callback;
+ 	bool use_callback;
++	bool replay_on_enable; /* owner explicitly kicks after enabling */
+ };
+ 
+ #define	DECLARE_TASKLET(_name, _func, _data)	\
+@@ -182,6 +183,7 @@ struct tasklet_struct _name = { .func = (_func), .data = (_data) }
+ 
+ void tasklet_setup(struct tasklet_struct *, tasklet_callback_t *);
+ extern void tasklet_schedule(struct tasklet_struct *);
++extern void linux_tasklet_setup_replay(struct tasklet_struct *, tasklet_callback_t *);
+ extern void tasklet_kill(struct tasklet_struct *);
+ extern void tasklet_init(struct tasklet_struct *, tasklet_func_t *,
+     unsigned long data);
+diff --git a/sys/compat/linuxkpi/common/include/linux/jiffies.h b/sys/compat/linuxkpi/common/include/linux/jiffies.h
+index c2409726e..63a98c939 100644
+--- a/sys/compat/linuxkpi/common/include/linux/jiffies.h
++++ b/sys/compat/linuxkpi/common/include/linux/jiffies.h
+@@ -56,6 +56,54 @@ extern unsigned long jiffies;	/* defined in sys/kern/subr_ticks.S */
+ 
+ #define	HZ	hz
+ 
++#ifdef DRM_NATIVE_FREEBSD
++/* Graphics deadlines round up. MSEC_2_TICKS truncates and forces zero
++ * to one, so it cannot implement this contract. Split long intervals
++ * before multiplication. The remainder product fits for every int hz.
++ */
++static inline uint64_t
++drm_duration_ticks(uint64_t value, uint64_t scale, uint64_t limit)
++{
++	uint64_t rate = hz, whole, tail;
++
++	if (rate == 1000) {
++		uint64_t unit = scale / 1000;
++		uint64_t ticks = value / unit + (value % unit != 0);
++
++		return (ticks > limit ? limit : ticks);
++	}
++	whole = value / scale;
++	if (whole > limit / rate)
++		return (limit);
++	whole *= rate;
++	tail = ((value % scale) * rate + scale - 1) / scale;
++	return (tail > limit - whole ? limit : whole + tail);
++}
++
++static inline unsigned long
++msecs_to_jiffies(uint64_t value)
++{
++	return (drm_duration_ticks(value, 1000, MAX_JIFFY_OFFSET));
++}
++
++static inline unsigned long
++usecs_to_jiffies(uint64_t value)
++{
++	return (drm_duration_ticks(value, 1000000, MAX_JIFFY_OFFSET));
++}
++
++static inline uint64_t
++nsecs_to_jiffies64(uint64_t value)
++{
++	return (drm_duration_ticks(value, 1000000000, UINT64_MAX));
++}
++
++static inline unsigned long
++nsecs_to_jiffies(uint64_t value)
++{
++	return (drm_duration_ticks(value, 1000000000, ULONG_MAX));
++}
++#else
+ extern uint64_t lkpi_nsec2hz_rem;
+ extern uint64_t lkpi_nsec2hz_div;
+ extern uint64_t lkpi_nsec2hz_max;
+@@ -119,6 +167,8 @@ nsecs_to_jiffies(uint64_t nsec)
+ 	return (howmany(nsec * lkpi_nsec2hz_rem, lkpi_nsec2hz_div));
+ }
+ 
++#endif
++
+ static inline uint64_t
+ jiffies_to_nsecs(unsigned long j)
+ {
+diff --git a/sys/compat/linuxkpi/common/include/linux/pm.h b/sys/compat/linuxkpi/common/include/linux/pm.h
+index baf1c152a..843bee70f 100644
+--- a/sys/compat/linuxkpi/common/include/linux/pm.h
++++ b/sys/compat/linuxkpi/common/include/linux/pm.h
+@@ -50,6 +50,9 @@ struct dev_pm_domain {
+ struct dev_pm_info {
+ 	atomic_t usage_count;
+ 	bool can_wakeup;
++	/* Opt in only with balanced get/put paths and PCI lifecycle hooks. */
++	bool lkpi_counted;
++	bool lkpi_suspended;
+ };
+ 
+ #define	PM_EVENT_FREEZE		0x0001
+diff --git a/sys/compat/linuxkpi/common/include/linux/pm_runtime.h b/sys/compat/linuxkpi/common/include/linux/pm_runtime.h
+index 8c7d9f3a8..4fbd74577 100644
+--- a/sys/compat/linuxkpi/common/include/linux/pm_runtime.h
++++ b/sys/compat/linuxkpi/common/include/linux/pm_runtime.h
+@@ -9,29 +9,87 @@
+ #define pm_runtime_mark_last_busy(x) (void)(x)
+ #define pm_runtime_use_autosuspend(x) (void)(x)
+ #define pm_runtime_dont_use_autosuspend(x) (void)(x)
+-#define pm_runtime_put_autosuspend(x) (void)(x)
++/* Native PCI owns D-state changes. Only opted-in clients participate
++ * in usage accounting. An idle count alone never permits D3.
++ */
++static inline void
++lkpi_runtime_get_noresume(struct device *dev)
++{
++	if (dev->power.lkpi_counted)
++		atomic_inc(&dev->power.usage_count);
++}
++
++static inline void
++lkpi_runtime_put(struct device *dev)
++{
++	if (dev->power.lkpi_counted) {
++		int n = atomic_dec_return(&dev->power.usage_count);
++		if (WARN_ON_ONCE(n < 0))
++			atomic_inc(&dev->power.usage_count);
++	}
++}
++
++static inline int
++lkpi_runtime_try_get(struct device *dev, bool ignore_usage)
++{
++	if (!dev->power.lkpi_counted)
++		return (1);
++	if (READ_ONCE(dev->power.lkpi_suspended))
++		return (0);
++	if (ignore_usage)
++		atomic_inc(&dev->power.usage_count);
++	else if (!atomic_inc_not_zero(&dev->power.usage_count))
++		return (0);
++	if (!READ_ONCE(dev->power.lkpi_suspended))
++		return (1);
++	lkpi_runtime_put(dev);
++	return (0);
++}
++
++#define pm_runtime_put_autosuspend(x) lkpi_runtime_put(x)
+ #define pm_runtime_set_autosuspend_delay(x, y) (void)(x); (void)(y)
+ #define pm_runtime_set_active(x) (void)(x)
+ #define pm_runtime_allow(x) (void)(x)
+-#define pm_runtime_put_noidle(x) (void)(x)
++#define pm_runtime_put_noidle(x) lkpi_runtime_put(x)
+ #define pm_runtime_forbid(x) (void)(x)
+-#define pm_runtime_get_noresume(x) (void)(x)
+-#define pm_runtime_put(x) (void)(x)
++#define pm_runtime_get_noresume(x) lkpi_runtime_get_noresume(x)
++#define pm_runtime_put(x) lkpi_runtime_put(x)
+ #define pm_runtime_enable(x) (void)(x)
+ #define pm_runtime_disable(x) (void)(x)
+ #define pm_runtime_autosuspend(x) (void)(x)
+-#define pm_runtime_resume(x) (void)(x)
++static inline int
++pm_runtime_active(struct device *dev)
++{
++	return (!dev->power.lkpi_counted || !READ_ONCE(dev->power.lkpi_suspended));
++}
++
++static inline int
++pm_runtime_get(struct device *dev)
++{
++	lkpi_runtime_get_noresume(dev);
++	return (pm_runtime_active(dev) ? 1 : -EACCES);
++}
++
++static inline int
++pm_runtime_resume(struct device *dev)
++{
++	/* A system-suspended PCI device requires parent-bus resume. */
++	return (pm_runtime_active(dev) ? 1 : -EACCES);
++}
+ 
+ static inline int
+ pm_runtime_get_sync(struct device *dev)
+ {
++	lkpi_runtime_get_noresume(dev);
++	if (dev->power.lkpi_counted && READ_ONCE(dev->power.lkpi_suspended))
++		return (-EACCES);
+ 	return 0;
+ }
+ 
+ static inline int
+ pm_runtime_get_if_in_use(struct device *dev)
+ {
+-	return 1;
++	return lkpi_runtime_try_get(dev, false);
+ }
+ 
+ #if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION < 60900
+@@ -42,19 +100,23 @@ static inline int
+ pm_runtime_get_if_active(struct device *dev)
+ #endif
+ {
+-	return 1;
++#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION < 60900
++	return lkpi_runtime_try_get(dev, x);
++#else
++	return lkpi_runtime_try_get(dev, true);
++#endif
+ }
+ 
+ static inline int
+ pm_runtime_suspended(struct device *dev)
+ {
+-	return 0;
++	return dev->power.lkpi_counted && READ_ONCE(dev->power.lkpi_suspended);
+ }
+ 
+ static inline int
+ pm_runtime_resume_and_get(struct device *dev)
+ {
+-	return 0;
++	return lkpi_runtime_try_get(dev, true) ? 0 : -EACCES;
+ }
+ 
+ #endif	/* _LINUXKPI_LINUX_PM_RUNTIME_H_ */
+diff --git a/sys/compat/linuxkpi/common/include/linux/rbtree.h b/sys/compat/linuxkpi/common/include/linux/rbtree.h
+index 834e5645e..0ba6b6ca1 100644
+--- a/sys/compat/linuxkpi/common/include/linux/rbtree.h
++++ b/sys/compat/linuxkpi/common/include/linux/rbtree.h
+@@ -61,7 +61,20 @@ struct rb_root_cached {
+ int panic_cmp(struct rb_node *one, struct rb_node *two);
+ 
+ RB_HEAD(linux_root, rb_node);
++#ifdef DRM_NATIVE_FREEBSD
++/* DRM links nodes itself. Generate only the native balancing and
++ * navigation operations, without an external comparator or insert path.
++ */
++RB_GENERATE_RANK(linux_root, rb_node, __entry, __unused static)
++RB_GENERATE_INSERT_COLOR(linux_root, rb_node, __entry, __unused static)
++RB_GENERATE_REMOVE_COLOR(linux_root, rb_node, __entry, __unused static)
++RB_GENERATE_REMOVE(linux_root, rb_node, __entry, __unused static)
++RB_GENERATE_NEXT(linux_root, rb_node, __entry, __unused static)
++RB_GENERATE_PREV(linux_root, rb_node, __entry, __unused static)
++RB_GENERATE_MINMAX(linux_root, rb_node, __entry, __unused static)
++#else
+ RB_PROTOTYPE(linux_root, rb_node, __entry, panic_cmp);
++#endif
+ 
+ #define	rb_parent(r)	RB_PARENT(r, __entry)
+ #define	rb_entry(ptr, type, member)	container_of(ptr, type, member)
+diff --git a/sys/compat/linuxkpi/common/include/linux/scatterlist.h b/sys/compat/linuxkpi/common/include/linux/scatterlist.h
+index f7bf1c1ff..343b9efcb 100644
+--- a/sys/compat/linuxkpi/common/include/linux/scatterlist.h
++++ b/sys/compat/linuxkpi/common/include/linux/scatterlist.h
+@@ -218,7 +218,15 @@ static struct scatterlist *
+ sg_kmalloc(unsigned int nents, gfp_t gfp_mask)
+ {
+ 	if (nents == SG_MAX_SINGLE_ALLOC) {
++#ifdef DRM_NATIVE_FREEBSD
++		/* A single metadata page needs no multi-page contiguity scan. */
++		if (gfp_mask & GFP_DMA32)
++			return (kmem_alloc_contig(PAGE_SIZE, gfp_mask & GFP_NATIVE_MASK,
++			    0, 0xffffffffULL, PAGE_SIZE, 0, VM_MEMATTR_DEFAULT));
++		return (kmem_malloc(PAGE_SIZE, gfp_mask & GFP_NATIVE_MASK));
++#else
+ 		return ((void *)__get_free_page(gfp_mask));
++#endif
+ 	} else
+ 		return (kmalloc(nents * sizeof(struct scatterlist), gfp_mask));
+ }
+@@ -227,7 +235,11 @@ static inline void
+ sg_kfree(struct scatterlist *sg, unsigned int nents)
+ {
+ 	if (nents == SG_MAX_SINGLE_ALLOC) {
++#ifdef DRM_NATIVE_FREEBSD
++		kmem_free(sg, PAGE_SIZE);
++#else
+ 		free_page((unsigned long)sg);
++#endif
+ 	} else
+ 		kfree(sg);
+ }
+diff --git a/sys/compat/linuxkpi/common/include/linux/sysfs.h b/sys/compat/linuxkpi/common/include/linux/sysfs.h
+index 7c8c4e2e3..cd7f45701 100644
+--- a/sys/compat/linuxkpi/common/include/linux/sysfs.h
++++ b/sys/compat/linuxkpi/common/include/linux/sysfs.h
+@@ -136,7 +136,11 @@ sysctl_handle_attr(SYSCTL_HANDLER_ARGS)
+ 	attr = (struct attribute *)(intptr_t)arg2;
+ 	if (kobj->ktype == NULL || kobj->ktype->sysfs_ops == NULL)
+ 		return (ENODEV);
++#ifdef DRM_NATIVE_FREEBSD
++	buf = malloc(PAGE_SIZE, M_DEVBUF, M_WAITOK | M_ZERO);
++#else
+ 	buf = (char *)get_zeroed_page(GFP_KERNEL);
++#endif
+ 	if (buf == NULL)
+ 		return (ENOMEM);
+ 	ops = kobj->ktype->sysfs_ops;
+@@ -170,7 +174,11 @@ sysctl_handle_attr(SYSCTL_HANDLER_ARGS)
+ 	if (len < 0)
+ 		error = -len;
+ out:
++#ifdef DRM_NATIVE_FREEBSD
++	free(buf, M_DEVBUF);
++#else
+ 	free_page((unsigned long)buf);
++#endif
+ 
+ 	return (error);
+ }
+@@ -268,7 +276,11 @@ sysctl_handle_bin_attr(SYSCTL_HANDLER_ARGS)
+ 	attr = (struct bin_attribute *)(intptr_t)arg2;
+ 	if (kobj->ktype == NULL || kobj->ktype->sysfs_ops == NULL)
+ 		return (ENODEV);
++#ifdef DRM_NATIVE_FREEBSD
++	buf = malloc(PAGE_SIZE, M_DEVBUF, M_WAITOK | M_ZERO);
++#else
+ 	buf = (char *)get_zeroed_page(GFP_KERNEL);
++#endif
+ 	if (buf == NULL)
+ 		return (ENOMEM);
+ 
+@@ -293,7 +305,11 @@ sysctl_handle_bin_attr(SYSCTL_HANDLER_ARGS)
+ 	if (len < 0)
+ 		error = -len;
+ out:
++#ifdef DRM_NATIVE_FREEBSD
++	free(buf, M_DEVBUF);
++#else
+ 	free_page((unsigned long)buf);
++#endif
+ 
+ 	return (error);
+ }
+diff --git a/sys/compat/linuxkpi/common/include/linux/uaccess.h b/sys/compat/linuxkpi/common/include/linux/uaccess.h
+index 97fb2e3a7..073a7d8a8 100644
+--- a/sys/compat/linuxkpi/common/include/linux/uaccess.h
++++ b/sys/compat/linuxkpi/common/include/linux/uaccess.h
+@@ -64,7 +64,20 @@
+ extern int linux_copyin(const void *uaddr, void *kaddr, size_t len);
+ extern int linux_copyout(const void *kaddr, void *uaddr, size_t len);
+ extern size_t linux_clear_user(void *uaddr, size_t len);
++#ifdef DRM_NATIVE_FREEBSD
++#include <machine/vmparam.h>
++#include <vm/pmap.h>
++static inline int
++linux_access_ok(const void *uaddr, size_t len)
++{
++	uintptr_t start = (uintptr_t)uaddr;
++
++	return (len == 0 || (start < VM_MAXUSER_ADDRESS &&
++	    len <= VM_MAXUSER_ADDRESS - start));
++}
++#else
+ extern int linux_access_ok(const void *uaddr, size_t len);
++#endif
+ 
+ /*
+  * NOTE: Each pagefault_disable() call must have a corresponding
+diff --git a/sys/compat/linuxkpi/common/include/linux/workqueue.h b/sys/compat/linuxkpi/common/include/linux/workqueue.h
+index b531d4f34..b2e3d0b63 100644
+--- a/sys/compat/linuxkpi/common/include/linux/workqueue.h
++++ b/sys/compat/linuxkpi/common/include/linux/workqueue.h
+@@ -44,6 +44,7 @@
+ #define	WORK_CPU_UNBOUND MAXCPU
+ #define	WQ_UNBOUND (1 << 0)
+ #define	WQ_HIGHPRI (1 << 1)
++#define	WQ_MEM_RECLAIM (1 << 2)
+ 
+ struct work_struct;
+ typedef void (*work_func_t)(struct work_struct *);
+@@ -68,6 +69,7 @@ struct work_struct {
+ 	struct workqueue_struct *work_queue;
+ 	work_func_t func;
+ 	atomic_t state;
++	int target_cpu; /* former amd64 trailing padding */
+ };
+ 
+ struct rcu_work {
+@@ -138,6 +140,7 @@ do {									\
+ #define	queue_work(wq, work) \
+ 	linux_queue_work_on(WORK_CPU_UNBOUND, wq, work)
+ 
++#define schedule_work_on(cpu, work) linux_queue_work_on(cpu, system_wq, work)
+ #define	schedule_work(work) \
+ 	linux_queue_work_on(WORK_CPU_UNBOUND, system_wq, work)
+ 
+@@ -157,16 +160,16 @@ do {									\
+ 	linux_queue_delayed_work_on(cpu, wq, dwork, delay)
+ 
+ #define	create_singlethread_workqueue(name) \
+-	linux_create_workqueue_common(name, 1)
++	linux_create_workqueue_common(name, 1, 0)
+ 
+ #define	create_workqueue(name) \
+-	linux_create_workqueue_common(name, mp_ncpus)
++	linux_create_workqueue_common(name, mp_ncpus, 0)
+ 
+ #define	alloc_ordered_workqueue(name, flags) \
+-	linux_create_workqueue_common(name, 1)
++	linux_create_workqueue_common(name, 1, flags)
+ 
+ #define	alloc_workqueue(name, flags, max_active) \
+-	linux_create_workqueue_common(name, max_active)
++	linux_create_workqueue_common(name, max_active, flags)
+ 
+ #define	flush_workqueue(wq) \
+ 	taskqueue_drain_all((wq)->taskqueue)
+@@ -177,13 +180,11 @@ do {									\
+ 	atomic_dec(&(wq)->draining);		\
+ } while (0)
+ 
+-#define	mod_delayed_work(wq, dwork, delay) ({		\
+-	bool __retval;					\
+-	__retval = linux_cancel_delayed_work(dwork);	\
+-	linux_queue_delayed_work_on(WORK_CPU_UNBOUND,	\
+-	    wq, dwork, delay);				\
+-	__retval;					\
+-})
++#define mod_delayed_work(wq, dwork, delay) mod_delayed_work_on(WORK_CPU_UNBOUND, wq, dwork, delay)
++bool linux_mod_delayed_work_on(int, struct workqueue_struct *,
++    struct delayed_work *, unsigned long);
++#define mod_delayed_work_on(cpu, wq, dwork, delay) \
++	linux_mod_delayed_work_on((cpu), (wq), (dwork), (delay))
+ 
+ #define	delayed_work_pending(dwork) \
+ 	linux_work_pending(&(dwork)->work)
+@@ -242,7 +243,7 @@ extern struct workqueue_struct *system_percpu_wq;
+ extern void linux_init_delayed_work(struct delayed_work *, work_func_t);
+ extern void linux_work_fn(void *, int);
+ extern void linux_delayed_work_fn(void *, int);
+-extern struct workqueue_struct *linux_create_workqueue_common(const char *, int);
++extern struct workqueue_struct *linux_create_workqueue_common(const char *, int, unsigned int);
+ extern void linux_destroy_workqueue(struct workqueue_struct *);
+ extern bool linux_queue_work_on(int cpu, struct workqueue_struct *, struct work_struct *);
+ extern bool linux_queue_delayed_work_on(int cpu, struct workqueue_struct *,
+diff --git a/sys/compat/linuxkpi/common/include/linux/ww_mutex.h b/sys/compat/linuxkpi/common/include/linux/ww_mutex.h
+index 9219755bb..4f136ef8b 100644
+--- a/sys/compat/linuxkpi/common/include/linux/ww_mutex.h
++++ b/sys/compat/linuxkpi/common/include/linux/ww_mutex.h
+@@ -32,6 +32,8 @@
+ #include <sys/kernel.h>
+ 
+ #include <linux/mutex.h>
++#include <sys/sx_chain.h>
++#include <linux/sched.h>
+ 
+ struct ww_class {
+ 	const char *mutex_name;
+@@ -81,40 +83,48 @@ ww_mutex_trylock(struct ww_mutex *lock)
+ 	return (mutex_trylock(&lock->base));
+ }
+ 
+-extern int linux_ww_mutex_lock_sub(struct ww_mutex *,
+-    struct ww_acquire_ctx *, int catch_signal);
++static inline int
++ww_reserve(struct ww_mutex *lock, struct ww_acquire_ctx *ctx, bool intr)
++{
++	int error;
++
++	error = sx_chain_acquire(&lock->base.sx, &lock->condvar, intr);
++	if (error == 0)
++		lock->ctx = ctx;
++	else if (intr && (error == EINTR || error == ERESTART)) {
++		linux_schedule_save_interrupt_value(current, -error);
++		return (-EINTR);
++	}
++	return (-error);
++}
++
++static inline void
++ww_release(struct ww_mutex *lock)
++{
++	lock->ctx = NULL;
++	sx_chain_release(&lock->base.sx, &lock->condvar);
++}
++
++extern int linux_ww_mutex_lock_sub(struct ww_mutex *, struct ww_acquire_ctx *, int);
++extern void linux_ww_mutex_unlock_sub(struct ww_mutex *);
+ 
+ static inline int
+ ww_mutex_lock(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
+ {
+-	if (MUTEX_SKIP())
+-		return (0);
+-	else if ((struct thread *)SX_OWNER(lock->base.sx.sx_lock) == curthread)
+-		return (-EALREADY);
+-	else
+-		return (linux_ww_mutex_lock_sub(lock, ctx, 0));
++	return (MUTEX_SKIP() ? 0 : ww_reserve(lock, ctx, false));
+ }
+ 
+ static inline int
+ ww_mutex_lock_interruptible(struct ww_mutex *lock, struct ww_acquire_ctx *ctx)
+ {
+-	if (MUTEX_SKIP())
+-		return (0);
+-	else if ((struct thread *)SX_OWNER(lock->base.sx.sx_lock) == curthread)
+-		return (-EALREADY);
+-	else
+-		return (linux_ww_mutex_lock_sub(lock, ctx, 1));
++	return (MUTEX_SKIP() ? 0 : ww_reserve(lock, ctx, true));
+ }
+ 
+-extern void linux_ww_mutex_unlock_sub(struct ww_mutex *);
+-
+ static inline void
+ ww_mutex_unlock(struct ww_mutex *lock)
+ {
+-	if (MUTEX_SKIP())
+-		return;
+-	else
+-		linux_ww_mutex_unlock_sub(lock);
++	if (!MUTEX_SKIP())
++		ww_release(lock);
+ }
+ 
+ static inline void
+diff --git a/sys/compat/linuxkpi/common/src/linux_lock.c b/sys/compat/linuxkpi/common/src/linux_lock.c
+index 3cebfc6ae..8866ffde9 100644
+--- a/sys/compat/linuxkpi/common/src/linux_lock.c
++++ b/sys/compat/linuxkpi/common/src/linux_lock.c
+@@ -29,119 +29,18 @@
+ #include <linux/sched.h>
+ #include <linux/ww_mutex.h>
+ 
+-struct ww_mutex_thread {
+-	TAILQ_ENTRY(ww_mutex_thread) entry;
+-	struct thread *thread;
+-	struct ww_mutex *lock;
+-};
+-
+-static TAILQ_HEAD(, ww_mutex_thread) ww_mutex_head;
+-static struct mtx ww_mutex_global;
+-
+-static void
+-linux_ww_init(void *arg)
+-{
+-	TAILQ_INIT(&ww_mutex_head);
+-	mtx_init(&ww_mutex_global, "lkpi-ww-mtx", NULL, MTX_DEF);
+-}
+-
+-SYSINIT(ww_init, SI_SUB_LOCK, SI_ORDER_SECOND, linux_ww_init, NULL);
+-
+-static void
+-linux_ww_uninit(void *arg)
+-{
+-	mtx_destroy(&ww_mutex_global);
+-}
+-
+-SYSUNINIT(ww_uninit, SI_SUB_LOCK, SI_ORDER_SECOND, linux_ww_uninit, NULL);
+-
+-static inline void
+-linux_ww_lock(void)
+-{
+-	mtx_lock(&ww_mutex_global);
+-}
+-
+-static inline void
+-linux_ww_unlock(void)
+-{
+-	mtx_unlock(&ww_mutex_global);
+-}
+-
+-/* lock a mutex with deadlock avoidance */
++/* Keep older kernel clients in the same reservation graph as DRM. */
+ int
+-linux_ww_mutex_lock_sub(struct ww_mutex *lock,
+-    struct ww_acquire_ctx *ctx, int catch_signal)
++linux_ww_mutex_lock_sub(struct ww_mutex *lock, struct ww_acquire_ctx *ctx,
++    int catch_signal)
+ {
+-	struct task_struct *task;
+-	struct ww_mutex_thread entry;
+-	struct ww_mutex_thread *other;
+-	int retval = 0;
+-
+-	task = current;
+-
+-	linux_ww_lock();
+-	if (unlikely(sx_try_xlock(&lock->base.sx) == 0)) {
+-		entry.thread = curthread;
+-		entry.lock = lock;
+-		TAILQ_INSERT_TAIL(&ww_mutex_head, &entry, entry);
+-
+-		do {
+-			struct thread *owner = (struct thread *)
+-			    SX_OWNER(lock->base.sx.sx_lock);
+-
+-			/* scan for deadlock */
+-			TAILQ_FOREACH(other, &ww_mutex_head, entry) {
+-				/* skip own thread */
+-				if (other == &entry)
+-					continue;
+-				/*
+-				 * If another thread is owning our
+-				 * lock and is at the same time trying
+-				 * to acquire a lock this thread owns,
+-				 * that means deadlock.
+-				 */
+-				if (other->thread == owner &&
+-				    (struct thread *)SX_OWNER(
+-				    other->lock->base.sx.sx_lock) == curthread) {
+-					retval = -EDEADLK;
+-					goto done;
+-				}
+-			}
+-			if (catch_signal) {
+-				retval = -cv_wait_sig(&lock->condvar, &ww_mutex_global);
+-				if (retval != 0) {
+-					linux_schedule_save_interrupt_value(task, retval);
+-					retval = -EINTR;
+-					goto done;
+-				}
+-			} else {
+-				cv_wait(&lock->condvar, &ww_mutex_global);
+-			}
+-		} while (sx_try_xlock(&lock->base.sx) == 0);
+-done:
+-		TAILQ_REMOVE(&ww_mutex_head, &entry, entry);
+-
+-		/* if the lock is free, wakeup next lock waiter, if any */
+-		if ((struct thread *)SX_OWNER(lock->base.sx.sx_lock) == NULL)
+-			cv_signal(&lock->condvar);
+-	}
+-
+-	if (retval == 0)
+-		lock->ctx = ctx;
+-	linux_ww_unlock();
+-	return (retval);
++	return (ww_reserve(lock, ctx, catch_signal != 0));
+ }
+ 
+ void
+ linux_ww_mutex_unlock_sub(struct ww_mutex *lock)
+ {
+-	/* protect ww_mutex ownership change */
+-	linux_ww_lock();
+-	lock->ctx = NULL;
+-	sx_xunlock(&lock->base.sx);
+-	/* wakeup a lock waiter, if any */
+-	cv_signal(&lock->condvar);
+-	linux_ww_unlock();
++	ww_release(lock);
+ }
+ 
+ int
+diff --git a/sys/compat/linuxkpi/common/src/linux_pci.c b/sys/compat/linuxkpi/common/src/linux_pci.c
+index cd0db00a5..0c18c1ae7 100644
+--- a/sys/compat/linuxkpi/common/src/linux_pci.c
++++ b/sys/compat/linuxkpi/common/src/linux_pci.c
+@@ -148,14 +148,7 @@ struct pcim_iomap_devres {
+ 	struct resource	*res_table[PCIR_MAX_BAR_0 + 1];
+ };
+ 
+-struct linux_dma_priv {
+-	uint64_t	dma_mask;
+-	bus_dma_tag_t	dmat;
+-	uint64_t	dma_coherent_mask;
+-	bus_dma_tag_t	dmat_coherent;
+-	struct mtx	lock;
+-	struct pctrie	ptree;
+-};
++#include <linux/dma-private.h>
+ #define	DMA_PRIV_LOCK(priv) mtx_lock(&(priv)->lock)
+ #define	DMA_PRIV_UNLOCK(priv) mtx_unlock(&(priv)->lock)
+ 
+@@ -1131,21 +1124,44 @@ linux_pci_suspend(device_t dev)
+ 	struct pm_message pm = { };
+ 	struct pci_dev *pdev;
+ 	int error;
++	bool paired;
+ 
+ 	error = 0;
+ 	linux_set_current(curthread);
+ 	pdev = device_get_softc(dev);
+ 	pmops = pdev->pdrv->driver.pm;
++	/* Only drivers opting into paired PCI PM use this ordering. */
++	paired = pdev->dev.power.lkpi_counted && pmops != NULL &&
++	    pdev->pdrv->suspend == NULL && pdev->pdrv->resume == NULL &&
++	    pmops->prepare != NULL && pmops->complete != NULL &&
++	    pmops->suspend != NULL && pmops->resume != NULL &&
++	    pmops->suspend_noirq == NULL;
+ 
+ 	if (pdev->pdrv->suspend != NULL)
+ 		error = -pdev->pdrv->suspend(pdev, pm);
+ 	else if (pmops != NULL && pmops->suspend != NULL) {
++		if (paired) {
++			error = pmops->prepare(&pdev->dev);
++			if (error < 0)
++				return (-error);
++		}
+ 		error = -pmops->suspend(&pdev->dev);
+-		if (error == 0 && pmops->suspend_late != NULL)
++		if (error == 0 && pmops->suspend_late != NULL) {
+ 			error = -pmops->suspend_late(&pdev->dev);
++			if (error && paired) {
++				/* The normal suspend phase already completed. */
++				int restore = pmops->resume(&pdev->dev);
++				if (restore)
++					device_printf(dev, "PM rollback failed %d\n", restore);
++			}
++		}
+ 		if (error == 0 && pmops->suspend_noirq != NULL)
+ 			error = -pmops->suspend_noirq(&pdev->dev);
++		if (paired && error)
++			(pmops->complete)(&pdev->dev);
+ 	}
++	if (!error && pdev->dev.power.lkpi_counted)
++		WRITE_ONCE(pdev->dev.power.lkpi_suspended, true);
+ 	return (error);
+ }
+ 
+@@ -1155,11 +1171,21 @@ linux_pci_resume(device_t dev)
+ 	const struct dev_pm_ops *pmops;
+ 	struct pci_dev *pdev;
+ 	int error;
++	bool paired;
+ 
+ 	error = 0;
+ 	linux_set_current(curthread);
+ 	pdev = device_get_softc(dev);
++	/* Parent bus has restored access before driver resume. */
++	if (pdev->dev.power.lkpi_counted)
++		WRITE_ONCE(pdev->dev.power.lkpi_suspended, false);
+ 	pmops = pdev->pdrv->driver.pm;
++	/* Only drivers opting into paired PCI PM use this ordering. */
++	paired = pdev->dev.power.lkpi_counted && pmops != NULL &&
++	    pdev->pdrv->suspend == NULL && pdev->pdrv->resume == NULL &&
++	    pmops->prepare != NULL && pmops->complete != NULL &&
++	    pmops->suspend != NULL && pmops->resume != NULL &&
++	    pmops->suspend_noirq == NULL;
+ 
+ 	if (pdev->pdrv->resume != NULL)
+ 		error = -pdev->pdrv->resume(pdev);
+@@ -1168,7 +1194,11 @@ linux_pci_resume(device_t dev)
+ 			error = -pmops->resume_early(&pdev->dev);
+ 		if (error == 0 && pmops->resume != NULL)
+ 			error = -pmops->resume(&pdev->dev);
++		if (paired && !error)
++			(pmops->complete)(&pdev->dev);
+ 	}
++	if (error && pdev->dev.power.lkpi_counted)
++		WRITE_ONCE(pdev->dev.power.lkpi_suspended, true);
+ 	return (error);
+ }
+ 
+@@ -2066,9 +2096,7 @@ lkpi_dma_sync_sg(struct device *dev, struct scatterlist *sgl, bus_dmasync_op_t o
+ 	struct linux_dma_priv *priv;
+ 
+ 	priv = dev->dma_priv;
+-	DMA_PRIV_LOCK(priv);
+ 	bus_dmamap_sync(priv->dmat, sgl->dma_map, op);
+-	DMA_PRIV_UNLOCK(priv);
+ }
+ 
+ int
+@@ -2089,6 +2117,7 @@ linux_dma_map_sg_attrs(struct device *dev, struct scatterlist *sgl, int nents,
+ 		DMA_PRIV_UNLOCK(priv);
+ 		return (0);
+ 	}
++	DMA_PRIV_UNLOCK(priv);
+ 
+ 	/* load all S/G list entries */
+ 	for_each_sg(sgl, sg, nents, i) {
+@@ -2097,6 +2126,7 @@ linux_dma_map_sg_attrs(struct device *dev, struct scatterlist *sgl, int nents,
+ 		    sg_phys(sg), sg->length, BUS_DMA_NOWAIT,
+ 		    &seg, &nseg) != 0) {
+ 			bus_dmamap_unload(priv->dmat, sgl->dma_map);
++			DMA_PRIV_LOCK(priv);
+ 			bus_dmamap_destroy(priv->dmat, sgl->dma_map);
+ 			DMA_PRIV_UNLOCK(priv);
+ 			return (0);
+@@ -2127,8 +2157,6 @@ linux_dma_map_sg_attrs(struct device *dev, struct scatterlist *sgl, int nents,
+ 	}
+ skip_sync:
+ 
+-	DMA_PRIV_UNLOCK(priv);
+-
+ 	return (nents);
+ }
+ 
+@@ -2141,8 +2169,6 @@ linux_dma_unmap_sg_attrs(struct device *dev, struct scatterlist *sgl,
+ 
+ 	priv = dev->dma_priv;
+ 
+-	DMA_PRIV_LOCK(priv);
+-
+ 	if ((attrs & DMA_ATTR_SKIP_CPU_SYNC) != 0)
+ 		goto skip_sync;
+ 
+@@ -2163,6 +2189,7 @@ linux_dma_unmap_sg_attrs(struct device *dev, struct scatterlist *sgl,
+ skip_sync:
+ 
+ 	bus_dmamap_unload(priv->dmat, sgl->dma_map);
++	DMA_PRIV_LOCK(priv);
+ 	bus_dmamap_destroy(priv->dmat, sgl->dma_map);
+ 	DMA_PRIV_UNLOCK(priv);
+ }
+diff --git a/sys/compat/linuxkpi/common/src/linux_tasklet.c b/sys/compat/linuxkpi/common/src/linux_tasklet.c
+index e443ab395..e47efac01 100644
+--- a/sys/compat/linuxkpi/common/src/linux_tasklet.c
++++ b/sys/compat/linuxkpi/common/src/linux_tasklet.c
+@@ -76,10 +76,22 @@ tasklet_handler(void *arg)
+ 			break;
+ 		TAILQ_REMOVE(&tw->head, ts, entry);
+ 
+-		if (!atomic_read(&ts->count)) {
++		if (ts->replay_on_enable || !atomic_read(&ts->count)) {
+ 			TASKLET_WORKER_UNLOCK(tw);
+ 			do {
+-				/* reset executing state */
++				/*
++				 * A replay owner waits for IDLE after disabling.
++				 * Don't park its queued item on an inactive list.
++				 * Publish EXEC before testing count so a racing
++				 * enable/kick either sees EXEC or we see enable.
++				 */
++				if (ts->replay_on_enable) {
++					atomic_swap_int(&ts->tasklet_state,
++					    TASKLET_ST_EXEC);
++					if (!atomic_read(&ts->count))
++						ts->callback(ts);
++					continue;
++				}
+ 				TASKLET_ST_SET(ts, TASKLET_ST_EXEC);
+ 
+ 				if (ts->use_callback)
+@@ -151,7 +163,8 @@ tasklet_init(struct tasklet_struct *ts,
+ 	ts->func = func;
+ 	ts->callback = NULL;
+ 	ts->data = data;
+-	atomic_set_int(&ts->tasklet_state, TASKLET_ST_IDLE);
++	atomic_store_rel_int(&ts->tasklet_state, TASKLET_ST_IDLE);
++	ts->replay_on_enable = false;
+ 	atomic_set(&ts->count, 0);
+ 	ts->use_callback = false;
+ }
+@@ -164,11 +177,19 @@ tasklet_setup(struct tasklet_struct *ts, tasklet_callback_t *c)
+ 	ts->func = NULL;
+ 	ts->callback = c;
+ 	ts->data = 0;
+-	atomic_set_int(&ts->tasklet_state, TASKLET_ST_IDLE);
++	atomic_store_rel_int(&ts->tasklet_state, TASKLET_ST_IDLE);
++	ts->replay_on_enable = false;
+ 	atomic_set(&ts->count, 0);
+ 	ts->use_callback = true;
+ }
+ 
++void
++linux_tasklet_setup_replay(struct tasklet_struct *ts, tasklet_callback_t *c)
++{
++	tasklet_setup(ts, c);
++	ts->replay_on_enable = true;
++}
++
+ void
+ local_bh_enable(void)
+ {
+@@ -181,41 +202,48 @@ local_bh_disable(void)
+ 	sched_pin();
+ }
+ 
++static void
++tasklet_enqueue_worker(struct tasklet_struct *ts)
++{
++	struct tasklet_worker *tw;
++
++	tw = &DPCPU_GET(tasklet_worker);
++	TASKLET_WORKER_LOCK(tw);
++	TAILQ_INSERT_TAIL(&tw->head, ts, entry);
++	GROUPTASK_ENQUEUE(&tw->gtask);
++	TASKLET_WORKER_UNLOCK(tw);
++}
++
+ void
+ tasklet_schedule(struct tasklet_struct *ts)
+ {
++	u_int state;
+ 
+-	/* tasklet is paused */
+ 	if (atomic_read(&ts->count))
+ 		return;
+ 
+-	if (TASKLET_ST_CMPSET(ts, TASKLET_ST_EXEC, TASKLET_ST_LOOP)) {
+-		/* tasklet_handler() will loop */
+-	} else if (TASKLET_ST_CMPSET(ts, TASKLET_ST_IDLE, TASKLET_ST_BUSY)) {
+-		struct tasklet_worker *tw;
+-
+-		tw = &DPCPU_GET(tasklet_worker);
+-
+-		/* tasklet_handler() was not queued */
+-		TASKLET_WORKER_LOCK(tw);
+-		/* enqueue tasklet */
+-		TAILQ_INSERT_TAIL(&tw->head, ts, entry);
+-		/* schedule worker */
+-		GROUPTASK_ENQUEUE(&tw->gtask);
+-		TASKLET_WORKER_UNLOCK(tw);
+-	} else {
+-		/*
+-		 * tasklet_handler() is already executing
+-		 *
+-		 * If the state is neither EXEC nor IDLE, it is either
+-		 * LOOP or BUSY. If the state changed between the two
+-		 * CMPSET's above the only possible transitions by
+-		 * elimination are LOOP->EXEC and BUSY->EXEC. If a
+-		 * EXEC->LOOP transition was missed that is not a
+-		 * problem because the callback function is then
+-		 * already about to be called again.
+-		 */
++	/*
++	 * Try the idle transition first. A failed fcmpset returns the
++	 * observed state. Retry if the worker finished while we tried
++	 * to request a rerun, otherwise we could lose the new kick.
++	 */
++	state = TASKLET_ST_IDLE;
++	for (;;) {
++		if (state == TASKLET_ST_IDLE) {
++			if (atomic_fcmpset_int((volatile u_int *)&ts->tasklet_state,
++			    &state, TASKLET_ST_BUSY))
++				break;
++		} else if (state == TASKLET_ST_EXEC) {
++			if (atomic_fcmpset_int((volatile u_int *)&ts->tasklet_state,
++			    &state, TASKLET_ST_LOOP))
++				return;
++		} else {
++			/* BUSY or LOOP already guarantees a pending pass. */
++			return;
++		}
+ 	}
++
++	tasklet_enqueue_worker(ts);
+ }
+ 
+ void
+@@ -255,14 +283,24 @@ int
+ tasklet_trylock(struct tasklet_struct *ts)
+ {
+ 
+-	return (TASKLET_ST_CMPSET(ts, TASKLET_ST_IDLE, TASKLET_ST_BUSY));
++	return (TASKLET_ST_CMPSET(ts, TASKLET_ST_IDLE,
++	    ts->replay_on_enable ? TASKLET_ST_EXEC : TASKLET_ST_BUSY));
+ }
+ 
+ void
+ tasklet_unlock(struct tasklet_struct *ts)
+ {
+ 
+-	TASKLET_ST_SET(ts, TASKLET_ST_IDLE);
++	if (!ts->replay_on_enable) {
++		TASKLET_ST_SET(ts, TASKLET_ST_IDLE);
++		return;
++	}
++	/* A kick during direct submission must survive the unlock. */
++	if (!TASKLET_ST_CMPSET(ts, TASKLET_ST_EXEC, TASKLET_ST_IDLE)) {
++		MPASS(TASKLET_ST_GET(ts) == TASKLET_ST_LOOP);
++		atomic_store_rel_int(&ts->tasklet_state, TASKLET_ST_BUSY);
++		tasklet_enqueue_worker(ts);
++	}
+ }
+ 
+ void
+diff --git a/sys/compat/linuxkpi/common/src/linux_work.c b/sys/compat/linuxkpi/common/src/linux_work.c
+index 93090f4f2..156c1763b 100644
+--- a/sys/compat/linuxkpi/common/src/linux_work.c
++++ b/sys/compat/linuxkpi/common/src/linux_work.c
+@@ -33,6 +33,17 @@
+ #include <linux/irq_work.h>
+ 
+ #include <sys/kernel.h>
++#include <sys/priority.h>
++#include <sys/sched.h>
++#include <sys/smp.h>
++
++static int
++lkpi_work_cpu(int cpu)
++{
++	if ((unsigned)cpu >= MAXCPU || CPU_ABSENT(cpu))
++		return (WORK_CPU_UNBOUND);
++	return (cpu);
++}
+ 
+ /*
+  * Define all work struct states
+@@ -91,7 +102,7 @@ linux_update_state(atomic_t *v, const uint8_t *pstate)
+  * across multiple worker threads.
+  */
+ static bool
+-linux_work_exec_unblock(struct work_struct *work)
++linux_work_exec_unblock(struct work_struct *work, int cpu)
+ {
+ 	struct workqueue_struct *wq;
+ 	struct work_exec *exec;
+@@ -104,6 +115,7 @@ linux_work_exec_unblock(struct work_struct *work)
+ 	WQ_EXEC_LOCK(wq);
+ 	TAILQ_FOREACH(exec, &wq->exec_head, entry) {
+ 		if (exec->target == work) {
++			work->target_cpu = cpu;
+ 			exec->target = NULL;
+ 			retval = true;
+ 			break;
+@@ -129,7 +141,7 @@ linux_delayed_work_enqueue(struct delayed_work *dwork)
+  * [re-]queued. Else the work is already pending for completion.
+  */
+ bool
+-linux_queue_work_on(int cpu __unused, struct workqueue_struct *wq,
++linux_queue_work_on(int cpu, struct workqueue_struct *wq,
+     struct work_struct *work)
+ {
+ 	static const uint8_t states[WORK_ST_MAX] __aligned(8) = {
+@@ -143,13 +155,15 @@ linux_queue_work_on(int cpu __unused, struct workqueue_struct *wq,
+ 	if (atomic_read(&wq->draining) != 0)
+ 		return (!work_pending(work));
+ 
++	cpu = lkpi_work_cpu(cpu);
+ 	switch (linux_update_state(&work->state, states)) {
+ 	case WORK_ST_EXEC:
+ 	case WORK_ST_CANCEL:
+-		if (linux_work_exec_unblock(work) != 0)
++		if (linux_work_exec_unblock(work, cpu) != 0)
+ 			return (true);
+ 		/* FALLTHROUGH */
+ 	case WORK_ST_IDLE:
++		work->target_cpu = cpu;
+ 		work->work_queue = wq;
+ 		taskqueue_enqueue(wq->taskqueue, &work->work_task);
+ 		return (true);
+@@ -211,6 +225,42 @@ linux_flush_rcu_work(struct rcu_work *rwork)
+  * work was successfully [re-]queued. Else the work is already pending
+  * for completion.
+  */
++bool
++linux_mod_delayed_work_on(int cpu, struct workqueue_struct *wq,
++    struct delayed_work *dwork, unsigned long delay)
++{
++	bool pending;
++
++	cpu = lkpi_work_cpu(cpu);
++	if (delay > INT_MAX)
++		delay = INT_MAX;
++
++	/* Timer expiry and cancellation use the same mutex. Retiming a
++	 * pending callout must not expose an intermediate IDLE state.
++	 */
++	mtx_lock(&dwork->timer.mtx);
++	if (atomic_read(&dwork->work.state) == WORK_ST_TIMER &&
++	    dwork->work.work_queue == wq && !atomic_read(&wq->draining) &&
++	    callout_stop(&dwork->timer.callout) == 1) {
++		dwork->work.target_cpu = cpu;
++		dwork->timer.expires = jiffies + delay;
++		if (delay == 0)
++			linux_delayed_work_enqueue(dwork);
++		else if (cpu != WORK_CPU_UNBOUND)
++			callout_reset_on(&dwork->timer.callout, delay,
++			    linux_delayed_work_timer_fn, dwork, cpu);
++		else
++			callout_reset(&dwork->timer.callout, delay,
++			    linux_delayed_work_timer_fn, dwork);
++		mtx_unlock(&dwork->timer.mtx);
++		return (true);
++	}
++	mtx_unlock(&dwork->timer.mtx);
++	pending = linux_cancel_delayed_work(dwork);
++	linux_queue_delayed_work_on(cpu, wq, dwork, delay);
++	return (pending);
++}
++
+ bool
+ linux_queue_delayed_work_on(int cpu, struct workqueue_struct *wq,
+     struct delayed_work *dwork, unsigned long delay)
+@@ -234,17 +284,19 @@ linux_queue_delayed_work_on(int cpu, struct workqueue_struct *wq,
+ 	if (delay > INT_MAX)
+ 		delay = INT_MAX;
+ 
++	cpu = lkpi_work_cpu(cpu);
+ 	mtx_lock(&dwork->timer.mtx);
+ 	switch (linux_update_state(&dwork->work.state, states)) {
+ 	case WORK_ST_EXEC:
+ 	case WORK_ST_CANCEL:
+-		if (delay == 0 && linux_work_exec_unblock(&dwork->work)) {
++		if (delay == 0 && linux_work_exec_unblock(&dwork->work, cpu)) {
+ 			dwork->timer.expires = jiffies;
+ 			res = true;
+ 			goto out;
+ 		}
+ 		/* FALLTHROUGH */
+ 	case WORK_ST_IDLE:
++		dwork->work.target_cpu = cpu;
+ 		dwork->work.work_queue = wq;
+ 		dwork->timer.expires = jiffies + delay;
+ 
+@@ -281,6 +333,8 @@ linux_work_fn(void *context, int pending)
+ 	struct work_struct *work;
+ 	struct workqueue_struct *wq;
+ 	struct work_exec exec;
++	int cpu;
++	bool bound;
+ 	struct task_struct *task;
+ 
+ 	task = current;
+@@ -300,7 +354,20 @@ linux_work_fn(void *context, int pending)
+ 		case WORK_ST_TIMER:
+ 		case WORK_ST_TASK:
+ 		case WORK_ST_CANCEL:
++			/* Snapshot under the executor lock before allowing a replay.
++			 * A callback can free its work, so restore via locals only.
++			 */
++			cpu = work->target_cpu;
+ 			WQ_EXEC_UNLOCK(wq);
++			bound = false;
++			if (cpu != WORK_CPU_UNBOUND && lkpi_work_cpu(cpu) == cpu) {
++				thread_lock(curthread);
++				if (!sched_is_bound(curthread) && !curthread->td_pinned) {
++					sched_bind(curthread, cpu);
++					bound = true;
++				}
++				thread_unlock(curthread);
++			}
+ 
+ 			/* set current work structure */
+ 			task->work = work;
+@@ -310,6 +377,11 @@ linux_work_fn(void *context, int pending)
+ 
+ 			/* set current work structure */
+ 			task->work = NULL;
++			if (bound) {
++				thread_lock(curthread);
++				sched_unbind(curthread);
++				thread_unlock(curthread);
++			}
+ 
+ 			WQ_EXEC_LOCK(wq);
+ 			/* check if unblocked */
+@@ -668,21 +740,22 @@ linux_work_busy(struct work_struct *work)
+ }
+ 
+ struct workqueue_struct *
+-linux_create_workqueue_common(const char *name, int cpus)
++linux_create_workqueue_common(const char *name, int cpus, unsigned int flags)
+ {
+ 	struct workqueue_struct *wq;
+ 
+ 	/*
+ 	 * If zero CPUs are specified use the default number of CPUs:
+ 	 */
+-	if (cpus == 0)
++	if (cpus <= 0 || cpus > linux_default_wq_cpus)
+ 		cpus = linux_default_wq_cpus;
+ 
+ 	wq = kmalloc(sizeof(*wq), M_WAITOK | M_ZERO);
+ 	wq->taskqueue = taskqueue_create(name, M_WAITOK,
+ 	    taskqueue_thread_enqueue, &wq->taskqueue);
+ 	atomic_set(&wq->draining, 0);
+-	taskqueue_start_threads(&wq->taskqueue, cpus, PWAIT, "%s", name);
++	taskqueue_start_threads(&wq->taskqueue, cpus,
++	    (flags & WQ_HIGHPRI) != 0 ? PRI_MIN_KERN : PWAIT, "%s", name);
+ 	TAILQ_INIT(&wq->exec_head);
+ 	mtx_init(&wq->exec_mtx, "linux_wq_exec", NULL, MTX_DEF);
+ 
+diff --git a/sys/conf/files b/sys/conf/files
+index 7ab99bc56..24a77b2c1 100644
+--- a/sys/conf/files
++++ b/sys/conf/files
+@@ -3921,6 +3921,7 @@ kern/kern_shutdown.c		standard
+ kern/kern_sig.c			standard
+ kern/kern_switch.c		standard
+ kern/kern_sx.c			standard
++kern/kern_sx_chain.c		standard
+ kern/kern_synch.c		standard
+ kern/kern_syscalls.c		standard
+ kern/kern_sysctl.c		standard
+diff --git a/sys/dev/backlight/backlight.c b/sys/dev/backlight/backlight.c
+index 3bd11c3f1..60d1ec6cc 100644
+--- a/sys/dev/backlight/backlight.c
++++ b/sys/dev/backlight/backlight.c
+@@ -50,6 +50,8 @@ struct backlight_softc {
+ 	int unit;
+ 	device_t dev;
+ 	uint32_t cached_brightness;
++	const struct backlight_panel_ops *ops;
++	void *arg;
+ };
+ 
+ static int
+@@ -100,8 +102,37 @@ static struct cdevsw backlight_cdevsw = {
+ 	.d_name =	"backlight",
+ };
+ 
+-struct cdev *
+-backlight_register(const char *name, device_t dev)
++static int
++backlight_panel_ioctl(struct cdev *dev, u_long cmd, caddr_t data,
++    int fflag, struct thread *td)
++{
++	struct backlight_softc *sc = dev->si_drv1;
++
++	/* The panel owns its current level. A cdev cache can become
++	 * stale across hotkeys, display power changes and suspend. */
++	switch (cmd) {
++	case BACKLIGHTGETSTATUS:
++		bzero(data, sizeof(struct backlight_props));
++		return (sc->ops->get_status(sc->arg, (struct backlight_props *)data));
++	case BACKLIGHTUPDATESTATUS:
++		return (sc->ops->update_status(sc->arg, (struct backlight_props *)data));
++	case BACKLIGHTGETINFO:
++		bzero(data, sizeof(struct backlight_info));
++		return (sc->ops->get_info(sc->arg, (struct backlight_info *)data));
++	default:
++		return (ENOTTY);
++	}
++}
++
++static struct cdevsw backlight_panel_cdevsw = {
++	.d_version =	D_VERSION,
++	.d_ioctl =	backlight_panel_ioctl,
++	.d_name =	"backlight_panel",
++};
++
++static struct cdev *
++backlight_create(const char *name, device_t dev,
++    const struct backlight_panel_ops *ops, void *arg)
+ {
+ 	struct make_dev_args args;
+ 	struct backlight_softc *sc;
+@@ -112,10 +143,14 @@ backlight_register(const char *name, device_t dev)
+ 
+ 	sx_xlock(&backlight_sx);
+ 	sc->unit = alloc_unr(backlight_unit);
++	if (sc->unit < 0)
++		goto fail;
+ 	sc->dev = dev;
++	sc->ops = ops;
++	sc->arg = arg;
+ 	make_dev_args_init(&args);
+ 	args.mda_flags = MAKEDEV_CHECKNAME | MAKEDEV_WAITOK;
+-	args.mda_devsw = &backlight_cdevsw;
++	args.mda_devsw = ops == NULL ? &backlight_cdevsw : &backlight_panel_cdevsw;
+ 	args.mda_uid = UID_ROOT;
+ 	args.mda_gid = GID_VIDEO;
+ 	args.mda_mode = 0660;
+@@ -133,21 +168,50 @@ backlight_register(const char *name, device_t dev)
+ 
+ 	sx_xunlock(&backlight_sx);
+ 
+-	error = BACKLIGHT_GET_STATUS(sc->dev, &props);
+-	sc->cached_brightness = props.brightness;
++	if (ops == NULL) {
++		error = BACKLIGHT_GET_STATUS(sc->dev, &props);
++		sc->cached_brightness = props.brightness;
++	}
+ 
+ 	return (sc->cdev);
+ fail:
++	if (sc->unit >= 0)
++		free_unr(backlight_unit, sc->unit);
+ 	sx_xunlock(&backlight_sx);
++	free(sc, M_BACKLIGHT);
+ 	return (NULL);
+ }
+ 
++struct cdev *
++backlight_register(const char *name, device_t dev)
++{
++	return (backlight_create(name, dev, NULL, NULL));
++}
++
++struct cdev *
++backlight_register_panel(const char *name, device_t dev,
++    const struct backlight_panel_ops *ops, void *arg)
++{
++	if (ops == NULL || ops->get_status == NULL ||
++	    ops->update_status == NULL || ops->get_info == NULL)
++		return (NULL);
++	return (backlight_create(name, dev, ops, arg));
++}
++
+ int
+ backlight_destroy(struct cdev *dev)
+ {
+ 	struct backlight_softc *sc;
+ 
+ 	sc = dev->si_drv1;
++	if (sc->ops != NULL) {
++		/* Drain all callbacks before releasing the unit and cookie.
++		 * No registry lock held across a driver callback. */
++		destroy_dev(dev);
++		free_unr(backlight_unit, sc->unit);
++		free(sc, M_BACKLIGHT);
++		return (0);
++	}
+ 	sx_xlock(&backlight_sx);
+ 	free_unr(backlight_unit, sc->unit);
+ 	destroy_dev(dev);
+diff --git a/sys/dev/backlight/backlight.h b/sys/dev/backlight/backlight.h
+index da880c199..ee5f19525 100644
+--- a/sys/dev/backlight/backlight.h
++++ b/sys/dev/backlight/backlight.h
+@@ -25,7 +25,27 @@
+  * SUCH DAMAGE.
+  */
+ 
++#ifndef _DEV_BACKLIGHT_BACKLIGHT_H_
++#define _DEV_BACKLIGHT_BACKLIGHT_H_
++
+ #include <sys/backlight.h>
+ 
++/*
++ * For panels owned by the display driver without a separate newbus
++ * device. The owner keeps ops and arg valid until backlight_destroy()
++ * returns. Callbacks run in ioctl context and may sleep. The owner
++ * serializes access with other controls such as ACPI brightness keys.
++ */
++struct backlight_panel_ops {
++	int (*get_status)(void *arg, struct backlight_props *);
++	int (*update_status)(void *arg, struct backlight_props *);
++	int (*get_info)(void *arg, struct backlight_info *);
++};
++
++struct cdev *backlight_register_panel(const char *name, device_t dev,
++    const struct backlight_panel_ops *ops, void *arg);
++
+ struct cdev *backlight_register(const char *name, device_t dev);
+ int backlight_destroy(struct cdev *dev);
++
++#endif
+diff --git a/sys/compat/linuxkpi/common/include/linux/dma-private.h b/sys/compat/linuxkpi/common/include/linux/dma-private.h
+new file mode 100644
+index 000000000..46453e735
+--- /dev/null
++++ b/sys/compat/linuxkpi/common/include/linux/dma-private.h
+@@ -0,0 +1,44 @@
++/*-
++ * Copyright (c) 2015-2016 Mellanox Technologies, Ltd.
++ * All rights reserved.
++ * Copyright (c) 2020-2026 The FreeBSD Foundation
++ *
++ * Portions of this software were developed by Björn Zeeb
++ * under sponsorship from the FreeBSD Foundation.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice unmodified, this list of conditions, and the following
++ *    disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
++ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
++ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
++ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
++ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
++ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
++ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++#ifndef _LKPI_DMA_PRIVATE_H_
++#define _LKPI_DMA_PRIVATE_H_
++#include <sys/pctrie.h>
++#include <sys/bus.h>
++#include <machine/bus.h>
++/* Shared busdma owner. Tags remain valid until all users detach. */
++struct linux_dma_priv {
++	uint64_t	dma_mask;
++	bus_dma_tag_t	dmat;
++	uint64_t	dma_coherent_mask;
++	bus_dma_tag_t	dmat_coherent;
++	struct mtx	lock;
++	struct pctrie	ptree;
++};
++#endif
+diff --git a/sys/kern/kern_sx_chain.c b/sys/kern/kern_sx_chain.c
+new file mode 100644
+index 000000000..3e3651a82
+--- /dev/null
++++ b/sys/kern/kern_sx_chain.c
+@@ -0,0 +1,99 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/*
++ * Detect cycles for exclusive reservation sets acquired in dynamic order.
++ * Hold no graph lock on successful uncontended acquisition. Publish exactly
++ * one stack-backed edge per sleeping thread. Releases serialize with edge
++ * publication and cv_wait so a waiter cannot miss the ownership change.
++ * No object references escape the locked interval. Waiters pin their own
++ * destination lock and hold previously acquired reservations until return.
++ */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/kernel.h>
++#include <sys/proc.h>
++#include <sys/lock.h>
++#include <sys/mutex.h>
++#include <sys/condvar.h>
++#include <sys/sx.h>
++#include <sys/sx_chain.h>
++
++struct sx_edge {
++	struct thread *td;
++	struct sx *target;
++	LIST_ENTRY(sx_edge) link;
++};
++static LIST_HEAD(sx_bucket, sx_edge) edges[128];
++static struct mtx graph;
++MTX_SYSINIT(res_graph, &graph, "reservation chains", MTX_DEF);
++
++static struct sx_bucket *
++bucket(struct thread *td)
++{
++	return (&edges[((uintptr_t)td >> 7) % nitems(edges)]);
++}
++
++static bool
++would_cycle(struct sx *target)
++{
++	struct thread *owner;
++	struct sx_edge *e;
++
++	/* Published edges are acyclic. Only the new edge can close a
++	 * cycle. A successful trylock owner has no outstanding edge. */
++	for (;;) {
++		owner = (struct thread *)SX_OWNER(atomic_load_ptr(&target->sx_lock));
++		if (owner == curthread)
++			return (true);
++		if (owner == NULL)
++			return (false);
++		LIST_FOREACH(e, bucket(owner), link)
++			if (e->td == owner)
++				break;
++		if (e == NULL)
++			return (false);
++		target = e->target;
++	}
++}
++
++int
++sx_chain_acquire(struct sx *sx, struct cv *cv, bool intr)
++{
++	struct sx_edge edge;
++	int error;
++
++	if (sx_xlocked(sx))
++		return (EALREADY);
++	if (sx_try_xlock(sx))
++		return (0);
++	edge.td = curthread;
++	edge.target = sx;
++	error = 0;
++	mtx_lock(&graph);
++	LIST_INSERT_HEAD(bucket(curthread), &edge, link);
++	while (!sx_try_xlock(sx)) {
++		if (would_cycle(sx)) {
++			error = EDEADLK;
++			break;
++		}
++		if (intr)
++			error = cv_wait_sig(cv, &graph);
++		else
++			cv_wait(cv, &graph);
++		if (error != 0)
++			break;
++	}
++	LIST_REMOVE(&edge, link);
++	if (error != 0)
++		cv_signal(cv);
++	mtx_unlock(&graph);
++	return (error);
++}
++
++void
++sx_chain_release(struct sx *sx, struct cv *cv)
++{
++	mtx_lock(&graph);
++	sx_xunlock(sx);
++	cv_signal(cv);
++	mtx_unlock(&graph);
++}
+diff --git a/sys/sys/sx_chain.h b/sys/sys/sx_chain.h
+new file mode 100644
+index 000000000..3790ba482
+--- /dev/null
++++ b/sys/sys/sx_chain.h
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++#ifndef _SYS_SX_CHAIN_H_
++#define _SYS_SX_CHAIN_H_
++struct sx;
++struct cv;
++/* Exclusive-only reservation sets. All blocking acquisitions and releases
++ * must use this domain and the same CV for each sx. Positive errno. */
++int sx_chain_acquire(struct sx *, struct cv *, bool);
++void sx_chain_release(struct sx *, struct cv *);
++#endif
