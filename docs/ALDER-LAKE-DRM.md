@@ -4,7 +4,45 @@
 
 **FreeBSD owns the running driver.** On FreeBSD 15.2-RELEASE amd64, the kernel loads `i915kms.ko` and its dependencies as FreeBSD kernel modules. The driver programs the Intel GPU and display hardware directly. You can run a FreeBSD desktop with this stack without a Linux kernel, a virtual machine or the Linux binary compatibility layer (Linuxulator).
 
-The Intel hardware code comes from [drm-kmod and upstream Linux DRM](../drivers/i915/README.md). **LinuxKPI remains part of r035.** It supplies kernel interfaces that the imported code expects, using FreeBSD facilities underneath. Linuxulator serves Linux user programs. Those are separate jobs. A game running through Wine or another compatibility layer can use the same GPU driver as a native FreeBSD application.
+**The five r035 modules checked on the reference machine had zero direct imports from either LinuxKPI module.** The system was running `/boot/kernel.drmnative-r035/kernel`. Neither `linuxkpi.ko` nor `linuxkpi_video.ko` appeared as a separately loaded module in `kldstat`.
+
+### What the zero count covers
+
+We compared each module's undefined symbols with the global symbols defined by each LinuxKPI binary. This checks exact symbol names, including names without a `linux_` or `lkpi_` prefix.
+
+| r035 binary | Matches in `linuxkpi.ko` | Matches in `linuxkpi_video.ko` |
+| --- | ---: | ---: |
+| `i915kms.ko` | 0 | 0 |
+| `drm.ko` | 0 | 0 |
+| `ttm.ko` | 0 | 0 |
+| `dmabuf.ko` | 0 | 0 |
+| `lindebugfs.ko` | 0 | 0 |
+
+The driver still uses [Linux-derived DRM code](../drivers/i915/README.md). The [i915 build](../drivers/i915/source/i915/Makefile) uses LinuxKPI headers, types and macros. Inline code can compile directly into a driver, and the custom kernel includes compatibility code. The symbol comparison cannot rule out either form of use or indirect dependencies. The driver also uses `lindebugfs.ko` for debugging interfaces.
+
+To repeat the check on the installed r035 binaries, run this in FreeBSD sh. Each output row gives the consumer, provider and number of matching names. Treat any command error as an incomplete check.
+
+```sh
+(
+    set -eu -o pipefail
+    export LC_ALL=C
+    cd /boot/kernel.drmnative-r035
+    sysctl kern.bootfile
+    kldstat
+    tmp=$(mktemp -d)
+    trap 'rm -f "$tmp/imports" "$tmp/exports"; rmdir "$tmp"' EXIT
+    for driver in i915kms drm ttm dmabuf lindebugfs; do
+        nm -gu "$driver.ko" | awk 'NF {print $NF}' | sort -u > "$tmp/imports"
+        for provider in linuxkpi linuxkpi_video; do
+            nm -g "$provider.ko" | awk 'NF == 3 && $2 != "U" {print $3}' |
+                sort -u > "$tmp/exports"
+            test -s "$tmp/imports" && test -s "$tmp/exports" || exit 1
+            comm -12 "$tmp/imports" "$tmp/exports" |
+                awk -v d="$driver" -v p="$provider" 'END {print d, p, NR}'
+        done
+    done
+)
+```
 
 ### Follow a frame from an application to the display
 
