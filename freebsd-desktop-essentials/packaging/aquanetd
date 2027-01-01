@@ -1,0 +1,14 @@
+#!/bin/sh
+# PROVIDE: aquanetd
+# REQUIRE: DAEMON dbus
+# KEYWORD: shutdown
+. /etc/rc.subr
+name=aquanetd
+rcvar=${name}_enable
+load_rc_config "$name"
+: ${aquanetd_enable:=NO}
+pidfile=/var/run/aquanetd.pid
+procname=/usr/local/libexec/aquanetd
+command=/usr/sbin/daemon
+command_args="-p $pidfile -S -T aquanetd $procname"
+run_rc_command "$1"

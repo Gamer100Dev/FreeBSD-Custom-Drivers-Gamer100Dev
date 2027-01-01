@@ -19,3 +19,6 @@ CWARNFLAGS+=	-Wno-default-const-init-var-unsafe
 .if ${KMOD} == "i915kms" || ${KMOD} == "drm" || ${KMOD} == "ttm" || ${KMOD} == "dmabuf"
 CFLAGS+= -DDRM_NATIVE_FREEBSD
 .endif
+.if ${KMOD} == "i915kms" || ${KMOD} == "drm"
+CFLAGS+= -DDRM_USE_JOBS
+.endif

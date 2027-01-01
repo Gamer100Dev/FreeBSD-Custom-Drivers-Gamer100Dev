@@ -9,6 +9,9 @@
 #include <linux/types.h>
 
 struct pci_dev;
+struct device;
+int i915_bus_unregister(void);
+int i915_dma_limit(struct device *, uint64_t, bool);
 
 int i915_pci_register_driver(void);
 void i915_pci_unregister_driver(void);

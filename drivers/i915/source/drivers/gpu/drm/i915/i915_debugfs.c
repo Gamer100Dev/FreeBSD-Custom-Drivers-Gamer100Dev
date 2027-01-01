@@ -549,7 +549,8 @@ static int i915_wedged_set(void *data, u64 val)
 	return 0;
 }
 
-DEFINE_SIMPLE_ATTRIBUTE(i915_wedged_fops,
+#include <drm/drm_native_scalar.h>
+DRM_SCALAR_ATTRIBUTE(i915_wedged_fops,
 			i915_wedged_get, i915_wedged_set,
 			"%llu\n");
 
@@ -578,7 +579,7 @@ i915_perf_noa_delay_get(void *data, u64 *val)
 	return 0;
 }
 
-DEFINE_SIMPLE_ATTRIBUTE(i915_perf_noa_delay_fops,
+DRM_SCALAR_ATTRIBUTE(i915_perf_noa_delay_fops,
 			i915_perf_noa_delay_get,
 			i915_perf_noa_delay_set,
 			"%llu\n");
@@ -684,7 +685,7 @@ i915_drop_caches_set(void *data, u64 val)
 	return 0;
 }
 
-DEFINE_SIMPLE_ATTRIBUTE(i915_drop_caches_fops,
+DRM_SCALAR_ATTRIBUTE(i915_drop_caches_fops,
 			i915_drop_caches_get, i915_drop_caches_set,
 			"0x%08llx\n");
 

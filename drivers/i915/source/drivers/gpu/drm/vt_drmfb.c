@@ -205,9 +205,6 @@ vt_drmfb_bitblt_bitmap(struct vt_device *vd, const struct vt_window *vw,
 	image.mask = mask; // Specific to FreeBSD to display the mouse pointer.
 	image.vt_width = vt_width; // FreeBSD. Stores truncated width.
 
-	if (!kdb_active && !KERNEL_PANICKED())
-		linux_set_current(curthread);
-
 	info->fbops->fb_imageblit(info, &image);
 }
 

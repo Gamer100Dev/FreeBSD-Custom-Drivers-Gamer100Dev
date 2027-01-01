@@ -210,7 +210,12 @@ struct drm_sched_entity {
 	/**
 	 * @last_user: last group leader pushing a job into the entity.
 	 */
+#ifdef __FreeBSD__
+	/* Non-owning process identity only. Never dereference. */
+	uintptr_t			last_user;
+#else
 	struct task_struct		*last_user;
+#endif
 
 	/**
 	 * @stopped:

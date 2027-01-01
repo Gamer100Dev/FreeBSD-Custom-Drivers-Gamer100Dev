@@ -64,6 +64,159 @@
 SYSCTL_DECL(_hw_dri);
 SYSCTL_DECL(_dev_drm);
 
+#ifdef DRM_NATIVE_FREEBSD
+#include <sys/kernel.h>
+#include <sys/systm.h>
+/* The hw.* OID owns the type, loader value, and storage. Publish a
+ * secondary spelling only when the static compatibility namespace is
+ * present. No graphics control depends on it. Loader dependencies keep
+ * any modular parent alive through SYSUNINIT on mixed stacks. */
+struct drm_param_alias {
+	struct sysctl_oid *primary, *alias;
+	const char *legacy;
+};
+
+static inline void
+drm_param_attach(void *arg)
+{
+	struct drm_param_alias *a = arg;
+	struct sysctl_oid *oid = a->primary, *p;
+	char key[MAXPATHLEN];
+	int flags;
+
+	sysctl_wlock();
+	SYSCTL_FOREACH(p, SYSCTL_CHILDREN(&sysctl___compat)) {
+		if (strcmp(p->oid_name, "linuxkpi") == 0 &&
+		    (p->oid_kind & (CTLTYPE | CTLFLAG_DYN)) == CTLTYPE_NODE &&
+		    p->oid_handler == NULL)
+			break;
+	}
+	sysctl_wunlock();
+	if (!p)
+		return;
+	flags = oid->oid_kind & ~(CTLFLAG_DORMANT | CTLFLAG_NOFETCH);
+	/* Native settings take priority if both spellings were supplied. */
+	snprintf(key, sizeof(key), "hw.%s.%s",
+	    SYSCTL_PARENT(oid)->oid_name, oid->oid_name);
+	if (testenv(key))
+		flags |= CTLFLAG_NOFETCH;
+	a->alias = sysctl_add_oid(NULL, SYSCTL_CHILDREN(p), OID_AUTO,
+	    a->legacy, flags, oid->oid_arg1, oid->oid_arg2, oid->oid_handler,
+	    oid->oid_fmt, oid->oid_descr, oid->oid_label);
+	if (!a->alias)
+		printf("DRM: cannot register compat.linuxkpi.%s\n", a->legacy);
+}
+
+static inline void
+drm_param_detach(void *arg)
+{
+	struct drm_param_alias *a = arg;
+	if (a->alias) {
+		int error = sysctl_remove_oid(a->alias, 1, 0);
+		KASSERT(error == 0, ("DRM alias teardown %d", error));
+		(void)error;
+		a->alias = NULL;
+	}
+}
+
+#define DRM_LEGACY_PARAM(n) DRM_PARAM_EXPAND(DRM_PARAM_NAME, n, LINUXKPI_PARAM_NAME(n))
+#define DRM_PARAM_EXPAND(p,n,alias) DRM_PARAM_PAIR(p,n,alias)
+#define DRM_PARAM_PAIR(p,n,key) \
+	static struct drm_param_alias drm_cfg_##key = { \
+	    &sysctl__##p##_##n, NULL, #key }; \
+	SYSINIT(drm_cfg_##key, SI_SUB_KLD, SI_ORDER_ANY, \
+	    drm_param_attach, &drm_cfg_##key); \
+	SYSUNINIT(drm_cfg_##key, SI_SUB_KLD, SI_ORDER_ANY, \
+	    drm_param_detach, &drm_cfg_##key)
+
+#define	LINUXKPI_PARAM_bool(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_BOOL(DRM_PARAM_NAME, OID_AUTO, \
+	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#define	LINUXKPI_PARAM_byte(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_U8(DRM_PARAM_NAME, OID_AUTO,	\
+	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#define	LINUXKPI_PARAM_short(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_S16(DRM_PARAM_NAME, OID_AUTO,	\
+	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#define	LINUXKPI_PARAM_ushort(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_U16(DRM_PARAM_NAME, OID_AUTO,	\
+	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#define	LINUXKPI_PARAM_int(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_INT(DRM_PARAM_NAME, OID_AUTO,	\
+	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#define	LINUXKPI_PARAM_uint(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_UINT(DRM_PARAM_NAME, OID_AUTO,	\
+	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#define	LINUXKPI_PARAM_bint(name, var, perm)				\
+	LINUXKPI_PARAM_int(name, var, perm)
+
+#define	LINUXKPI_PARAM_hexint(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_UINT(DRM_PARAM_NAME, OID_AUTO,	\
+	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#define	LINUXKPI_PARAM_long(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_LONG(DRM_PARAM_NAME, OID_AUTO,	\
+	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#define	LINUXKPI_PARAM_ulong(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_ULONG(DRM_PARAM_NAME, OID_AUTO,	\
+	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#define	LINUXKPI_PARAM_llong(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_QUAD(DRM_PARAM_NAME, OID_AUTO,	\
+	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#define	LINUXKPI_PARAM_ullong(name, var, perm)				\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_UQUAD(DRM_PARAM_NAME, OID_AUTO,	\
+	name, LINUXKPI_PARAM_PERM(perm), &(var), 0,\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#define	module_param_string(name, str, len, perm)			\
+	extern const char LINUXKPI_PARAM_DESC(name)[];			\
+	LINUXKPI_PARAM_PASS(SYSCTL_STRING(DRM_PARAM_NAME, OID_AUTO,	\
+	name, LINUXKPI_PARAM_PERM(perm), (str), (len),\
+	LINUXKPI_PARAM_DESC(name))); \
+	DRM_LEGACY_PARAM(name)
+
+#else
 #define	LINUXKPI_PARAM_bool(name, var, perm)				\
 	extern const char LINUXKPI_PARAM_DESC(name)[];			\
 	LINUXKPI_PARAM_PASS(SYSCTL_BOOL(LINUXKPI_PARAM_PARENT, OID_AUTO,\
@@ -175,6 +328,7 @@ SYSCTL_DECL(_dev_drm);
 	name, LINUXKPI_PARAM_PERM(perm), (str), (len),\
 	LINUXKPI_PARAM_DESC(name)))
 
+#endif
 #define	module_param_named(name, var, type, mode)	\
 	LINUXKPI_PARAM_##type(name, var, mode)
 

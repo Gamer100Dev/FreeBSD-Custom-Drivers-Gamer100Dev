@@ -22,6 +22,7 @@
  * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <drm/drm_heap.h>
 #include <linux/dma-mapping.h>
 #include <linux/export.h>
 #include <linux/list.h>
@@ -54,11 +55,15 @@ int drm_pci_set_busid(struct drm_device *dev, struct drm_master *master)
 {
 	struct pci_dev *pdev = to_pci_dev(dev->dev);
 
-	master->unique = kasprintf(GFP_KERNEL, "pci:%04x:%02x:%02x.%d",
+	char *drm_name = NULL;
+
+	if (asprintf(&drm_name, M_DRMHEAP, "pci:%04x:%02x:%02x.%d",
 					drm_get_pci_domain(dev),
 					pdev->bus->number,
 					PCI_SLOT(pdev->devfn),
-					PCI_FUNC(pdev->devfn));
+					PCI_FUNC(pdev->devfn)) < 0)
+		drm_name = NULL;
+	master->unique = drm_name;
 	if (!master->unique)
 		return -ENOMEM;
 

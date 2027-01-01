@@ -32,6 +32,7 @@
 #include <linux/ratelimit.h>
 #include <linux/export.h>
 
+#include <drm/drm_caller.h>
 #include <drm/drm_device.h>
 #include <drm/drm_file.h>
 #include <drm/drm_print.h>
@@ -220,7 +221,7 @@ static int compat_drm_getstats(struct file *file, unsigned int cmd,
 	/* getstats is defunct, just clear */
 #ifdef DRM_NATIVE_FREEBSD
 	static const drm_stats32_t empty;
-	if (copyout(&empty, argp, sizeof(empty)) != 0)
+	if (drm_user_write(&empty, argp, sizeof(empty)) != 0)
 #else
 	if (clear_user(argp, sizeof(drm_stats32_t)))
 #endif
@@ -386,7 +387,7 @@ long drm_compat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		return drm_ioctl(filp, cmd, arg);
 
 	drm_dbg_core(dev, "comm=\"%s\", pid=%d, dev=0x%lx, auth=%d, %s\n",
-		     current->comm, task_pid_nr(current),
+		     DRM_CALLER_NAME, DRM_CALLER_TID,
 		     (long)old_encode_dev(file_priv->minor->kdev->devt),
 		     file_priv->authenticated,
 		     drm_compat_ioctls[nr].name);

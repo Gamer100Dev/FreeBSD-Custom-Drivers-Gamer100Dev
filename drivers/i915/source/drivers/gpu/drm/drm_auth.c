@@ -165,7 +165,14 @@ static void drm_set_master(struct drm_device *dev, struct drm_file *fpriv,
 	if (dev->driver->master_set)
 		dev->driver->master_set(dev, fpriv, new_master);
 
+	/* Freeze the initial owner while master_mutex excludes handoffs. */
+#ifdef __FreeBSD__
+	if (!fpriv->was_master)
+		WRITE_ONCE(fpriv->pid, curthread->td_tid);
+	WRITE_ONCE(fpriv->was_master, true);
+#else
 	fpriv->was_master = true;
+#endif
 }
 
 static int drm_new_set_master(struct drm_device *dev, struct drm_file *fpriv)
@@ -246,7 +253,7 @@ drm_master_check_perm(struct drm_device *dev, struct drm_file *file_priv)
 	    rcu_access_pointer(file_priv->pid) == task_tgid(current))
 #elif defined(__FreeBSD__)
 	if (file_priv->was_master &&
-	    file_priv->pid == task_pid(current))
+	    file_priv->pid == curthread->td_tid)
 #endif
 		return 0;
 

@@ -34,14 +34,14 @@ MALLOC_DECLARE(M_I915VM);
 unsigned int i915_shmem_grab(vm_object_t mapping, vm_pindex_t start,
 			     vm_page_t *pages, unsigned int count)
 {
-	return fb_grab(mapping, start, pages, count);
+	return fb_grab(mapping, start, pages, count, &(bool){true});
 }
 
 static struct folio *fb_read_folio(vm_object_t mapping, vm_pindex_t index)
 {
 	vm_page_t page;
 
-	if (!fb_grab(mapping, index, &page, 1))
+	if (!fb_grab(mapping, index, &page, 1, &(bool){true}))
 		return ERR_PTR(-EINVAL);
 	return page_folio(page);
 }

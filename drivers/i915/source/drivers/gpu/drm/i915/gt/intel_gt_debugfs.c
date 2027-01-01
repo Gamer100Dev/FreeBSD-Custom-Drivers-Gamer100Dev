@@ -56,7 +56,8 @@ static int __intel_gt_debugfs_reset_store(void *data, u64 val)
 	return 0;
 }
 
-DEFINE_SIMPLE_ATTRIBUTE(reset_fops, __intel_gt_debugfs_reset_show,
+#include <drm/drm_native_scalar.h>
+DRM_SCALAR_ATTRIBUTE(reset_fops, __intel_gt_debugfs_reset_show,
 			__intel_gt_debugfs_reset_store, "%llu\n");
 
 static int steering_show(struct seq_file *m, void *data)

@@ -3,6 +3,7 @@
  * Copyright © 2019 Intel Corporation
  */
 
+#include <drm/drm_heap.h>
 #include "i915_drv.h"
 #include "i915_reg.h"
 #include "intel_atomic.h"
@@ -1912,8 +1913,12 @@ int intel_tc_port_init(struct intel_digital_port *dig_port, bool is_legacy)
 	else
 		tc->phy_ops = &icl_tc_phy_ops;
 
-	tc->port_name = kasprintf(GFP_KERNEL, "%c/TC#%d", port_name(port),
-				  tc_port + 1);
+	char *drm_name = NULL;
+
+	if (asprintf(&drm_name, M_DRMHEAP, "%c/TC#%d", port_name(port),
+				  tc_port + 1) < 0)
+		drm_name = NULL;
+	tc->port_name = drm_name;
 	if (!tc->port_name) {
 		kfree(tc);
 		return -ENOMEM;

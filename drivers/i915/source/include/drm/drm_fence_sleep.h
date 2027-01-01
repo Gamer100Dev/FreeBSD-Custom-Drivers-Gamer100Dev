@@ -28,6 +28,7 @@
 #ifndef DRM_NATIVE_FENCE_SLEEP_H
 #define DRM_NATIVE_FENCE_SLEEP_H
 #include <sys/sleepqueue.h>
+#include <drm/drm_call.h>
 static inline long
 drm_fence_sleep(volatile u_int *done, bool intr, long timeout)
 {
@@ -50,6 +51,8 @@ drm_fence_sleep(volatile u_int *done, bool intr, long timeout)
 		sleepq_add(channel, NULL, "dmafence", SLEEPQ_SLEEP |
 		    (intr ? SLEEPQ_INTERRUPTIBLE : 0), 0);
 		error = 0;
+		/* Linux ioctl callers can own Giant. The queue is interlocked. */
+		DROP_GIANT();
 		if (timed) {
 			sleepq_set_timeout(channel, MIN(left, INT_MAX));
 			error = intr ? sleepq_timedwait_sig(channel, 0) :
@@ -58,12 +61,10 @@ drm_fence_sleep(volatile u_int *done, bool intr, long timeout)
 			error = sleepq_wait_sig(channel, 0);
 		else
 			sleepq_wait(channel, 0);
+		PICKUP_GIANT();
 
 		if (error && error != EWOULDBLOCK) {
-			/* Preserve the native errno for a Linux ioctl caller. */
-			if (curthread->td_lkpi_task != NULL)
-				linux_schedule_save_interrupt_value(
-				    curthread->td_lkpi_task, -error);
+			drm_call_interrupted(error);
 			return (-ERESTARTSYS);
 		}
 	}

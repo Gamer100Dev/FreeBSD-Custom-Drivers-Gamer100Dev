@@ -257,6 +257,18 @@ void intel_guc_slpc_queue_boost(struct intel_guc_slpc *slpc)
 	mtx_unlock_spin(&slpc->boost_gate);
 }
 
+/* Called with lock held after a successful firmware write. A floor
+ * write replaces posted_boost, but the original pulse can still be live.
+ * A ceiling change can likewise unmask a previously clamped pulse. */
+static void slpc_policy_changed(struct intel_guc_slpc *slpc)
+{
+	mtx_lock_spin(&slpc->boost_gate);
+	if (slpc->pulse_start || slpc->posted_boost ||
+	    atomic_read(&slpc->num_waiters))
+		slpc_enqueue_locked(slpc);
+	mtx_unlock_spin(&slpc->boost_gate);
+}
+
 #define SLPC_RENDER_GAP (20 * SBT_1MS)
 #define SLPC_PULSE_TIME (6 * SBT_1MS)
 
@@ -271,7 +283,7 @@ void intel_guc_slpc_render(struct intel_guc_slpc *slpc)
 	int mhz = READ_ONCE(i915_slpc_burst_mhz);
 	sbintime_t now, last;
 
-	if (mhz <= 0 || mhz > 1100 ||
+	if (mhz <= 0 || (u32)mhz > READ_ONCE(slpc->rp0_freq) ||
 	    (pid && pid != curproc->p_pid))
 		return;
 
@@ -316,7 +328,7 @@ static u32 slpc_pulse_target(struct intel_guc_slpc *slpc)
 	}
 
 	mhz = READ_ONCE(i915_slpc_burst_mhz);
-	if (!until || mhz <= 0 || mhz > 1100)
+	if (!until || mhz <= 0 || (u32)mhz > READ_ONCE(slpc->rp0_freq))
 		return 0;
 	return min_t(u32, mhz, slpc->rp0_freq);
 }
@@ -372,10 +384,12 @@ static void slpc_boost_task(void *arg, int pending)
 			slpc->boost_errors++;
 			/* Retain ownership until a successful restore. Limit
 			 * retries to avoid hammering an unhealthy transport. */
-			if (slpc->boost_online && slpc->posted_boost &&
+			if (slpc->boost_online &&
+			    (slpc->posted_boost || atomic_read(&slpc->num_waiters)) &&
 			    slpc->restore_retries < 3) {
 				slpc->restore_retries++;
-				callout_reset_sbt(&slpc->pulse_end,
+				/* A retry must never postpone pulse expiry. */
+				callout_reset_sbt(&slpc->boost_retry,
 				    10 * SBT_1MS, 0, slpc_pulse_end, slpc, 0);
 			}
 		} else if (!ret) {
@@ -401,6 +415,7 @@ void intel_guc_slpc_pause_boost(struct intel_guc_slpc *slpc)
 	mtx_unlock_spin(&slpc->boost_gate);
 	mutex_unlock(&slpc->lock);
 	callout_drain(&slpc->pulse_end);
+	callout_drain(&slpc->boost_retry);
 	taskqueue_drain(i915_slpc_queue, &slpc->boost_work);
 }
 #else
@@ -454,6 +469,7 @@ int intel_guc_slpc_init(struct intel_guc_slpc *slpc)
 #ifdef __FreeBSD__
 	mtx_init(&slpc->boost_gate, "slpcgate", NULL, MTX_SPIN);
 	callout_init(&slpc->pulse_end, 1);
+	callout_init(&slpc->boost_retry, 1);
 	slpc->last_render = slpc->pulse_start = 0;
 	slpc->pulse_pending = false;
 	slpc->pulse_posts = slpc->pulse_late = slpc->floor_restores = 0;
@@ -609,9 +625,7 @@ int intel_guc_slpc_set_max_freq(struct intel_guc_slpc *slpc, u32 val)
 	if (!ret) {
 		slpc->max_freq_softlimit = val;
 #ifdef __FreeBSD__
-		if (slpc->boost_online && (slpc->posted_boost ||
-		    atomic_read(&slpc->num_waiters)))
-			intel_guc_slpc_queue_boost(slpc);
+		slpc_policy_changed(slpc);
 #endif
 	}
 
@@ -754,9 +768,7 @@ int intel_guc_slpc_set_min_freq(struct intel_guc_slpc *slpc, u32 val)
 		slpc->min_freq_softlimit = val;
 #ifdef __FreeBSD__
 		slpc->posted_boost = 0;
-		if (slpc->boost_online && (slpc->posted_boost ||
-		    atomic_read(&slpc->num_waiters)))
-			intel_guc_slpc_queue_boost(slpc);
+		slpc_policy_changed(slpc);
 #endif
 	}
 

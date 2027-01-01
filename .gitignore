@@ -38,3 +38,5 @@ core
 /tests/mt7902_reclaim/machine
 /tests/mt7902_reclaim/i386
 /tests/mt7902_reclaim/x86
+
+/.stack-build/

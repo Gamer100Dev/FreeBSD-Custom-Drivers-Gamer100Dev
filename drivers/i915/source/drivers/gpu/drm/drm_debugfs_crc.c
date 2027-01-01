@@ -26,6 +26,8 @@
  *
  */
 
+#include <drm/drm_userbuf.h>
+#include <drm/drm_mapping_file.h>
 #include <linux/circ_buf.h>
 #include <linux/ctype.h>
 #include <linux/debugfs.h>
@@ -136,7 +138,7 @@ static ssize_t crc_control_write(struct file *file, const char __user *ubuf,
 		return -E2BIG;
 	}
 
-	source = memdup_user_nul(ubuf, len);
+	source = drm_userbuf(ubuf, len, true);
 	if (IS_ERR(source))
 		return PTR_ERR(source);
 
@@ -347,7 +349,7 @@ static __poll_t crtc_crc_poll(struct file *file, poll_table *wait)
 	struct drm_crtc_crc *crc = &crtc->crc;
 	__poll_t ret = 0;
 
-	poll_wait(file, &crc->wq, wait);
+	drm_event_watch(file, &crc->wq, wait);
 
 	spin_lock_irq(&crc->lock);
 	if (crc->source && crtc_crc_data_count(crc))

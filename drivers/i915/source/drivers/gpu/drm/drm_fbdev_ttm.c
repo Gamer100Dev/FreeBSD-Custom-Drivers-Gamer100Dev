@@ -3,6 +3,7 @@
 #include <linux/moduleparam.h>
 #include <linux/vmalloc.h>
 
+#include <drm/drm_userbuf.h>
 #include <drm/drm_crtc_helper.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fb_helper.h>
@@ -210,7 +211,7 @@ int drm_fbdev_ttm_driver_fbdev_probe(struct drm_fb_helper *fb_helper,
 	fb_helper->fb = buffer->fb;
 
 	screen_size = buffer->gem->size;
-	screen_buffer = vzalloc(screen_size);
+	screen_buffer = malloc(screen_size, M_DRMHEAP, M_WAITOK | M_ZERO);
 	if (!screen_buffer) {
 		ret = -ENOMEM;
 		goto err_drm_client_framebuffer_delete;

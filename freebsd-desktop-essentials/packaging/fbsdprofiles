@@ -1,0 +1,16 @@
+#!/bin/sh
+# PROVIDE: fbsdprofiles
+# REQUIRE: DAEMON dbus
+# BEFORE: LOGIN
+# KEYWORD: shutdown
+. /etc/rc.subr
+name=fbsdprofiles
+rcvar=${name}_enable
+load_rc_config "$name"
+: ${fbsdprofiles_enable:=NO}
+pidfile=/var/run/fbsdprofiles.pid
+procname=/usr/local/libexec/fbsdprofiles
+command=/usr/sbin/daemon
+command_args="-p $pidfile -S -T fbsdprofiles $procname"
+start_precmd="install -d -o root -g wheel -m 700 /var/db/freebsd-power-profiles"
+run_rc_command "$1"

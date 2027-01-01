@@ -2718,7 +2718,7 @@ static void execlists_context_cancel_request(struct intel_context *ce,
 	if (engine && intel_engine_pulse(engine))
 		intel_gt_handle_error(engine->gt, engine->mask, 0,
 				      "request cancellation by %s",
-				      current->comm);
+				      curthread->td_proc->p_comm);
 }
 
 static struct intel_context *

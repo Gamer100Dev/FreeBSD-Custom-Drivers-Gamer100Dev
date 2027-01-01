@@ -4,6 +4,7 @@
 
 #ifdef DRM_NATIVE_FREEBSD
 #include <sys/sx_chain.h>
+#include <drm/drm_call.h>
 
 /*
  * Use the same FreeBSD wait graph and CV as dma_resv_unlock().  The
@@ -16,7 +17,6 @@ static inline int
 ttm_resv_intr(struct dma_resv *resv, struct ww_acquire_ctx *ticket)
 {
 	struct ww_mutex *lock = &resv->lock;
-	struct task_struct *task;
 	int error;
 
 	if (MUTEX_SKIP())
@@ -25,9 +25,7 @@ ttm_resv_intr(struct dma_resv *resv, struct ww_acquire_ctx *ticket)
 	if (error == 0)
 		lock->ctx = ticket;
 	else if (error == EINTR || error == ERESTART) {
-		task = curthread->td_lkpi_task;
-		if (task != NULL)
-			task->bsd_interrupt_value = -error;
+		drm_call_interrupted(error);
 		return (-EINTR);
 	}
 	return (-error);

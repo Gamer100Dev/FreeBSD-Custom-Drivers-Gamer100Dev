@@ -580,7 +580,8 @@ static bool perf_limit_reasons_eval(void *data)
 	return i915_mmio_reg_valid(intel_gt_perf_limit_reasons_reg(gt));
 }
 
-DEFINE_SIMPLE_ATTRIBUTE(perf_limit_reasons_fops, perf_limit_reasons_get,
+#include <drm/drm_native_scalar.h>
+DRM_SCALAR_ATTRIBUTE(perf_limit_reasons_fops, perf_limit_reasons_get,
 			perf_limit_reasons_clear, "0x%llx\n");
 
 void intel_gt_pm_debugfs_register(struct intel_gt *gt, struct dentry *root)

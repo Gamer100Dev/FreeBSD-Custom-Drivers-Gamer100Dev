@@ -3,6 +3,7 @@
  * Copyright © 2020 Intel Corporation
  */
 
+#include <drm/drm_userbuf.h>
 #include <linux/string_helpers.h>
 
 #include <drm/drm_debugfs.h>
@@ -790,7 +791,7 @@ static ssize_t i915_displayport_test_active_write(struct file *file,
 	if (len == 0)
 		return 0;
 
-	input_buffer = memdup_user_nul(ubuf, len);
+	input_buffer = drm_userbuf(ubuf, len, true);
 	if (IS_ERR(input_buffer))
 		return PTR_ERR(input_buffer);
 

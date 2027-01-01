@@ -1,0 +1,6 @@
+[General]
+power-saver=90
+balanced=50
+performance=10
+; 0 leaves GT limits unchanged. Enable only after validating on this machine.
+SaverGpuPercent=0

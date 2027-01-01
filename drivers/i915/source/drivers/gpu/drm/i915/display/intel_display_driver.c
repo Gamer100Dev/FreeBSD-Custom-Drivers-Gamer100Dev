@@ -286,7 +286,11 @@ cleanup_bios:
 
 static void set_display_access(struct drm_i915_private *i915,
 			       bool any_task_allowed,
+#ifdef __FreeBSD__
+			       struct thread *allowed_task)
+#else
 			       struct task_struct *allowed_task)
+#endif
 {
 	struct drm_modeset_acquire_ctx ctx;
 	int err;
@@ -341,7 +345,11 @@ void intel_display_driver_disable_user_access(struct drm_i915_private *i915)
 {
 	intel_hpd_disable_detection_work(i915);
 
+#ifdef __FreeBSD__
+	set_display_access(i915, false, curthread);
+#else
 	set_display_access(i915, false, current);
+#endif
 }
 
 /**
@@ -377,7 +385,11 @@ void intel_display_driver_suspend_access(struct drm_i915_private *i915)
  */
 void intel_display_driver_resume_access(struct drm_i915_private *i915)
 {
+#ifdef __FreeBSD__
+	set_display_access(i915, false, curthread);
+#else
 	set_display_access(i915, false, current);
+#endif
 }
 
 /**
@@ -393,6 +405,16 @@ void intel_display_driver_resume_access(struct drm_i915_private *i915)
  */
 bool intel_display_driver_check_access(struct drm_i915_private *i915)
 {
+#ifdef __FreeBSD__
+	/* The exclusive owner is the modeset thread during the transition.
+	 * Never dereference a borrowed owner for diagnostics. */
+	if (i915->display.access.any_task_allowed ||
+	    i915->display.access.allowed_task == curthread)
+		return true;
+	drm_dbg_kms(&i915->drm, "Reject display access from %s[%d] (%s)\n",
+		    curthread->td_name, (int)curthread->td_tid,
+		    i915->display.access.allowed_task ? "exclusive" : "suspended");
+#else
 	char comm[TASK_COMM_LEN];
 	char current_task[TASK_COMM_LEN + 16];
 	char allowed_task[TASK_COMM_LEN + 16] = "none";
@@ -414,6 +436,7 @@ bool intel_display_driver_check_access(struct drm_i915_private *i915)
 		    "Reject display access from task %s (allowed to %s)\n",
 		    current_task, allowed_task);
 
+#endif
 	return false;
 }
 

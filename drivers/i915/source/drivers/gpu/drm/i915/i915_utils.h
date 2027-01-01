@@ -226,9 +226,13 @@ wait_remaining_ms_from_jiffies(unsigned long timestamp_jiffies, int to_wait_ms)
 
 	if (time_after(target_jiffies, tmp_jiffies)) {
 		remaining_jiffies = target_jiffies - tmp_jiffies;
-		while (remaining_jiffies)
-			remaining_jiffies =
-			    schedule_timeout_uninterruptible(remaining_jiffies);
+		while (remaining_jiffies) {
+			pause("i915panel", MIN(remaining_jiffies, INT_MAX));
+			tmp_jiffies = jiffies;
+			if (!time_after(target_jiffies, tmp_jiffies))
+				break;
+			remaining_jiffies = target_jiffies - tmp_jiffies;
+		}
 	}
 }
 

@@ -24,6 +24,7 @@
  *
  */
 
+#include <drm/drm_heap.h>
 #include "dma-buf-private.h"
 #include <linux/dma-fence.h>
 #include <linux/seq_file.h>
@@ -74,7 +75,7 @@ dma_fence_allocate_private_stub(ktime_t timestamp)
 	struct dma_fence *fence;
 
 	/* Generic fence destruction runs through kfree_rcu. */
-	fence = malloc(sizeof(*fence), M_KMALLOC, M_WAITOK | M_ZERO);
+	fence = malloc(sizeof(*fence), M_DRMHEAP, M_WAITOK | M_ZERO);
 	if (fence == NULL)
 		return (NULL);
 

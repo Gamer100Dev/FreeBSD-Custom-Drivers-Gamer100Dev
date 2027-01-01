@@ -68,6 +68,7 @@
 #include <linux/log2.h>
 #include <linux/nospec.h>
 
+#include <drm/drm_caller.h>
 #include <drm/drm_cache.h>
 #include <drm/drm_syncobj.h>
 
@@ -1760,11 +1761,15 @@ static void gem_context_register(struct i915_gem_context *ctx,
 
 	ctx->file_priv = fpriv;
 
+#ifdef __FreeBSD__
+	ctx->pid = curthread->td_tid;
+#else
 	ctx->pid = get_task_pid(current, PIDTYPE_PID);
+#endif
 	ctx->client = i915_drm_client_get(fpriv->client);
 
 	snprintf(ctx->name, sizeof(ctx->name), "%s[%d]",
-		 current->comm, pid_nr(ctx->pid));
+		 DRM_CALLER_NAME, pid_nr(ctx->pid));
 
 	spin_lock(&ctx->client->ctx_lock);
 	list_add_tail_rcu(&ctx->client_link, &ctx->client->ctx_list);
@@ -2434,7 +2439,7 @@ int i915_gem_context_create_ioctl(struct drm_device *dev, void *data,
 	if (client_is_banned(ext_data.fpriv)) {
 		drm_dbg(&i915->drm,
 			"client %s[%d] banned from creating ctx\n",
-			current->comm, task_pid_nr(current));
+			DRM_CALLER_NAME, DRM_CALLER_TID);
 		return -EIO;
 	}
 

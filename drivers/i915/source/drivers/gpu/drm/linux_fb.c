@@ -59,45 +59,74 @@ extern struct vt_device *main_vd;
 
 static int __unregister_framebuffer(struct linux_fb_info *fb_info);
 
-void
-vt_freeze_main_vd(struct apertures_struct *a)
+/* Only these VT backends expose fb_info at the start of vd_softc. */
+static struct fb_info *
+drm_vt_fb(void)
+{
+	const char *name;
+
+	if (!main_vd || !main_vd->vd_driver || !main_vd->vd_softc)
+		return NULL;
+	name = main_vd->vd_driver->vd_name;
+	if (!strcmp(name, "efifb") || !strcmp(name, "vbefb") ||
+	    !strcmp(name, "ofwfb") || !strcmp(name, "fb") ||
+	    !strcmp(name, "drmfb"))
+		return main_vd->vd_softc;
+	return NULL;
+}
+
+/* Subtraction avoids overflow for apertures near the address limit. */
+static bool
+drm_vt_freeze_ranges(const struct aperture *ranges, unsigned count)
 {
 	struct fb_info *fb;
-	int i;
-	bool overlap = false;
+	bool changed = false;
 
-	if (main_vd && main_vd->vd_driver && main_vd->vd_softc &&
-	    /* For these, we know the softc (or its first field) is of type fb_info */
-	    (strcmp(main_vd->vd_driver->vd_name, "efifb") == 0
-	    || strcmp(main_vd->vd_driver->vd_name, "vbefb") == 0
-	    || strcmp(main_vd->vd_driver->vd_name, "ofwfb") == 0
-	    || strcmp(main_vd->vd_driver->vd_name, "fb") == 0
-	    || strcmp(main_vd->vd_driver->vd_name, "drmfb") == 0)) {
-		fb = main_vd->vd_softc;
-
-		for (i = 0; i < a->count; i++) {
-			if (fb->fb_pbase == a->ranges[i].base) {
-				overlap = true;
-				break;
-			}
-			if ((fb->fb_pbase > a->ranges[i].base) &&
-			    (fb->fb_pbase < (a->ranges[i].base + a->ranges[i].size))) {
-				overlap = true;
+	sx_xlock(&linux_fb_mtx);
+	fb = drm_vt_fb();
+	if (fb && !(fb->fb_flags & FB_FLAG_NOWRITE)) {
+		for (unsigned i = 0; i < count; i++) {
+			if (fb->fb_pbase >= ranges[i].base &&
+			    fb->fb_pbase - ranges[i].base < ranges[i].size) {
+				fb->fb_flags |= FB_FLAG_NOWRITE;
+				changed = true;
 				break;
 			}
 		}
-		if (overlap == true)
-			fb->fb_flags |= FB_FLAG_NOWRITE;
 	}
+	sx_xunlock(&linux_fb_mtx);
+	return changed;
+}
+
+bool
+drm_vt_freeze_range(vm_paddr_t base, size_t size)
+{
+	const struct aperture range = { .base = base, .size = size };
+
+	return drm_vt_freeze_ranges(&range, 1);
+}
+
+void
+vt_freeze_main_vd(struct apertures_struct *a)
+{
+	drm_vt_freeze_ranges(a->ranges, a->count);
 }
 
 void
 vt_unfreeze_main_vd(void)
 {
 	struct fb_info *fb;
+	/* fb_destroy runs inside linux_unregister_framebuffer's sx.
+	 * Registration rollback, on the other hand, owns no sx. */
+	bool held = sx_xlocked(&linux_fb_mtx);
 
-	fb = main_vd->vd_softc;
-	fb->fb_flags &= ~FB_FLAG_NOWRITE;
+	if (!held)
+		sx_xlock(&linux_fb_mtx);
+	fb = drm_vt_fb();
+	if (fb)
+		fb->fb_flags &= ~FB_FLAG_NOWRITE;
+	if (!held)
+		sx_xunlock(&linux_fb_mtx);
 }
 
 /* Call restore out of vt(9) locks. */
@@ -107,7 +136,6 @@ vt_restore_fbdev_mode(void *arg, int pending)
 	struct linux_fb_info *info;
 
 	info = (struct linux_fb_info *)arg;
-	linux_set_current(curthread);
 	info->fbops->fb_set_par(info);
 }
 
@@ -157,9 +185,7 @@ remove_conflicting_framebuffers(struct apertures_struct *a,
 				const char *name, bool primary)
 {
 
-	sx_xlock(&linux_fb_mtx);
 	vt_freeze_main_vd(a);
-	sx_xunlock(&linux_fb_mtx);
 	return (0);
 }
 
@@ -167,31 +193,17 @@ remove_conflicting_framebuffers(struct apertures_struct *a,
 int
 remove_conflicting_pci_framebuffers(struct pci_dev *pdev, const char *name)
 {
-	struct apertures_struct *ap;
-	int idx, bar;
+	struct aperture ranges[PCI_STD_NUM_BARS];
+	unsigned count = 0;
 
-	for (idx = 0, bar = 0; bar < PCI_STD_NUM_BARS; bar++) {
-		if (!(pci_resource_flags(pdev, bar) & IORESOURCE_MEM))
-			continue;
-		idx++;
-	}
-
-	ap = alloc_apertures(idx);
-	if (!ap)
-		return -ENOMEM;
-
-	for (idx = 0, bar = 0; bar < PCI_STD_NUM_BARS; bar++) {
+	for (int bar = 0; bar < PCI_STD_NUM_BARS; bar++) {
 		if (!(pci_resource_flags(pdev, bar) & IORESOURCE_MEM))
 			continue;
 		struct drm_bar_extent extent = drm_bar_snapshot(pdev, bar);
-		ap->ranges[idx].base = extent.base;
-		ap->ranges[idx].size = extent.bytes;
-		idx++;
+		ranges[count++] = (struct aperture){
+		    .base = extent.base, .size = extent.bytes };
 	}
-	sx_xlock(&linux_fb_mtx);
-	vt_freeze_main_vd(ap);
-	sx_xunlock(&linux_fb_mtx);
-	kfree(ap);
+	drm_vt_freeze_ranges(ranges, count);
 	return (0);
 }
 

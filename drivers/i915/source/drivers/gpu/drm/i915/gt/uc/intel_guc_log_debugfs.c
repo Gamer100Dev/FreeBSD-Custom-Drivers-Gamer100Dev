@@ -101,7 +101,8 @@ static int guc_log_level_set(void *data, u64 val)
 	return intel_guc_log_set_level(log, val);
 }
 
-DEFINE_SIMPLE_ATTRIBUTE(guc_log_level_fops,
+#include <drm/drm_native_scalar.h>
+DRM_SCALAR_ATTRIBUTE(guc_log_level_fops,
 			guc_log_level_get, guc_log_level_set,
 			"%lld\n");
 

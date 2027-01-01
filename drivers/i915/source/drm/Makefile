@@ -52,6 +52,14 @@ SRCS=	drm_atomic.c \
 	drm_cta.c \
 	drm_hdmi_state_helper.c \
 	drm_ioctl.c \
+	drm_native_completion.c \
+	drm_native_report.c \
+	drm_native_wait.c \
+	drm_jobs.c \
+	drm_mapping_file.c \
+	drm_parent.c \
+	drm_devfs.c \
+	drm_subject.c \
 	drm_lease.c \
 	drm_managed.c \
 	drm_mm.c \

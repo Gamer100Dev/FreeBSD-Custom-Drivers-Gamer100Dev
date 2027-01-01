@@ -203,7 +203,10 @@ static const struct {
 	{ .init = i915_pmu_init,
 	  .exit = i915_pmu_exit },
 	{ .init = i915_pci_register_driver,
-	  .exit = i915_pci_unregister_driver },
+#ifndef DRM_NATIVE_FREEBSD
+	  .exit = i915_pci_unregister_driver
+#endif
+	  },
 #ifdef __linux__
 	{ .init = i915_perf_sysctl_register,
 	  .exit = i915_perf_sysctl_unregister },
@@ -275,12 +278,39 @@ MODULE_LICENSE("GPL and additional rights");
 
 /* BSD stuff */
 #ifdef __FreeBSD__
-LKPI_DRIVER_MODULE(i915kms, i915_init, i915_exit);
+static int
+intel_modevent(module_t m, int event, void *arg)
+{
+	int error;
+	switch (event) {
+	case MOD_LOAD:
+		return -i915_init();
+	case MOD_UNLOAD:
+		error = i915_bus_unregister();
+		if (error)
+			return error;
+		i915_exit();
+		return 0;
+	case MOD_QUIESCE:
+	case MOD_SHUTDOWN:
+		return 0;
+	default:
+		return EOPNOTSUPP;
+	}
+}
+static moduledata_t intel_module = { "i915kms", intel_modevent, NULL };
+/*
+ * The DRM core sets up jobs and devfs at SI_SUB_ROOT_CONF - 1.
+ * Registering our newbus driver at SI_SUB_DRIVERS lets the initial PCI
+ * enumeration attach us before drm_dev_init() can succeed. Register
+ * after DRM and interrupt configuration, still before root mount.
+ * Dynamic loads use the same MOD_LOAD and teardown paths.
+ */
+DECLARE_MODULE(i915kms, intel_module, SI_SUB_ROOT_CONF, SI_ORDER_FIRST);
 MODULE_DEPEND(i915kms, drmn, 2, 2, 2);
 MODULE_DEPEND(i915kms, ttm, 1, 1, 1);
 MODULE_DEPEND(i915kms, agp, 1, 1, 1);
-MODULE_DEPEND(i915kms, linuxkpi, 1, 1, 1);
-MODULE_DEPEND(i915kms, linuxkpi_video, 1, 1, 1);
+MODULE_DEPEND(i915kms, fbreclaim, 1, 1, 1);
 MODULE_DEPEND(i915kms, dmabuf, 1, 1, 1);
 MODULE_DEPEND(i915kms, firmware, 1, 1, 1);
 #ifdef CONFIG_DEBUG_FS

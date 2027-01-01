@@ -27,6 +27,7 @@
  *
  */
 
+#include <drm/drm_subject.h>
 #include <linux/ascii85.h>
 #include <linux/debugfs.h>
 #include <linux/highmem.h>
@@ -1520,7 +1521,7 @@ static bool record_context(struct i915_gem_context_coredump *e,
 			   struct intel_context *ce)
 {
 	struct i915_gem_context *ctx;
-	struct task_struct *task;
+	pid_t owner_id;
 	bool simulated;
 
 	rcu_read_lock();
@@ -1531,13 +1532,9 @@ static bool record_context(struct i915_gem_context_coredump *e,
 	if (!ctx)
 		return true;
 
-	rcu_read_lock();
-	task = pid_task(ctx->pid, PIDTYPE_PID);
-	if (task) {
-		strcpy(e->comm, task->comm);
-		e->pid = task->pid;
-	}
-	rcu_read_unlock();
+	owner_id = drm_subject(ctx->pid, e->comm, sizeof(e->comm), NULL);
+	if (owner_id >= 0)
+		e->pid = owner_id;
 
 	e->sched_attr = ctx->sched;
 	e->guilty = atomic_read(&ctx->guilty_count);

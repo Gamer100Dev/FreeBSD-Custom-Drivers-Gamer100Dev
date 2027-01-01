@@ -1,0 +1,8 @@
+{
+"KPackageStructure":"Plasma/Applet",
+"KPlugin":{"Name":"AquaNet","Id":"org.freebsd.aquanet","Description":"FreeBSD network connections","Version":"0.3.0","Icon":"network-wireless","License":"BSD-2-Clause","Category":"Networking","Authors":[{"Name":"FreeBSD Desktop Essentials"}]},
+"X-Plasma-API-Minimum-Version":"6.0",
+"X-Plasma-NotificationArea":true,
+"X-Plasma-NotificationAreaCategory":"Hardware",
+"X-Plasma-Provides":["org.kde.plasma.networkmanagement"]
+}

@@ -31,4 +31,66 @@ __FBSDID("$FreeBSD$");
 #include <sys/module.h>
 
 MODULE_VERSION(dmabuf, 1);
-MODULE_DEPEND(dmabuf, linuxkpi, 1, 1, 1);
+MODULE_DEPEND(dmabuf, fbreclaim, 1, 1, 1);
+
+/* Per-thread native dispatch state shared by DRM, TTM and fence waits.
+ * Only ioctl entry may allocate. No user pointer or caller frame is
+ * retained in a cached slot on return. */
+#include <sys/systm.h>
+#include <sys/kernel.h>
+#include <sys/malloc.h>
+#include <sys/proc.h>
+#include <sys/osd.h>
+#include <drm/drm_call.h>
+
+static MALLOC_DEFINE(M_DRMCALL, "drmcall", "Graphics call state");
+static unsigned call_slot;
+
+static void
+drop_call(void *ptr)
+{
+	free(ptr, M_DRMCALL);
+}
+
+static void
+start_calls(void *arg)
+{
+	call_slot = osd_thread_register(drop_call);
+}
+
+static void
+stop_calls(void *arg)
+{
+	osd_thread_deregister(call_slot);
+	call_slot = 0;
+}
+SYSINIT(drm_call, SI_SUB_DRIVERS, SI_ORDER_FIRST, start_calls, NULL);
+SYSUNINIT(drm_call, SI_SUB_DRIVERS, SI_ORDER_FIRST, stop_calls, NULL);
+
+struct drm_call *
+drm_call_state(bool create)
+{
+	struct drm_call *state;
+
+	if (!call_slot)
+		return NULL;
+	state = osd_thread_get(curthread, call_slot);
+	if (state || !create)
+		return state;
+	state = malloc(sizeof(*state), M_DRMCALL, M_WAITOK | M_ZERO);
+	if (osd_thread_set_reserved(curthread, call_slot, osd_reserve(call_slot),
+	    state)) {
+		drop_call(state);
+		return NULL;
+	}
+	return state;
+}
+
+void
+drm_call_interrupted(int error)
+{
+	struct drm_call *state = drm_call_state(false);
+
+	if (state && state->active)
+		state->interrupt = error;
+}

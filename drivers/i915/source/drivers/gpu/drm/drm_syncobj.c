@@ -197,6 +197,9 @@
 #include <sys/systm.h>
 #include <sys/capsicum.h>
 #include <sys/file.h>
+#include <sys/filedesc.h>
+#include <sys/stat.h>
+#include <sys/user.h>
 #include <sys/eventfd.h>
 #if (__FreeBSD_version >= 1500508 && __FreeBSD_version < 1600000) || __FreeBSD_version >= 1600011
 static struct eventfd *
@@ -228,6 +231,7 @@ syncobj_counter_hold(int fd)
 #include <drm/drm_gem.h>
 #include <drm/drm_print.h>
 #include <drm/drm_syncobj.h>
+#include <drm/drm_exports.h>
 #include <drm/drm_utils.h>
 
 #include "drm_internal.h"
@@ -695,50 +699,93 @@ static int drm_syncobj_destroy(struct drm_file *file_private,
 	return 0;
 }
 
-static int drm_syncobj_file_release(struct inode *inode, struct file *file)
-{
-	struct drm_syncobj *syncobj = file->private_data;
+/* The opaque export carries a live sync object, unlike a sync_file
+ * which represents a snapshot of a fence. Publish a completely initialized
+ * file and retain it across descriptor lookup, dup and concurrent close. */
+#pragma push_macro("file")
+#undef file
+static volatile u_int syncobj_exports;
 
-	drm_syncobj_put(syncobj);
+bool
+drm_syncobj_exports_busy(void)
+{
+	return atomic_load_acq_int(&syncobj_exports) != 0;
+}
+
+static int
+opaque_close(struct file *fp, struct thread *td)
+{
+	drm_syncobj_put(fp->f_data);
+	atomic_subtract_rel_int(&syncobj_exports, 1);
 	return 0;
 }
 
-static const struct file_operations drm_syncobj_file_fops = {
-	.release = drm_syncobj_file_release,
+static int
+opaque_info(struct file *fp, struct kinfo_file *kif, struct filedesc *fdp)
+{
+	kif->kf_type = KF_TYPE_DEV;
+	strlcpy(kif->kf_path, "drm_syncobj", sizeof(kif->kf_path));
+	return 0;
+}
+
+static int
+opaque_stat(struct file *fp, struct stat *st, struct ucred *cred)
+{
+	/* Preserve the anonymous file ABI (no backing vnode). */
+	return EOPNOTSUPP;
+}
+
+static int
+opaque_poll(struct file *fp, int events, struct ucred *cred, struct thread *td)
+{
+	/* Only a sync_file snapshot has a pollable completion. */
+	return 0;
+}
+
+static const struct fileops opaque_ops = {
+	.fo_read = invfo_rdwr, .fo_write = invfo_rdwr,
+	.fo_truncate = invfo_truncate, .fo_close = opaque_close,
+	.fo_ioctl = invfo_ioctl, .fo_poll = opaque_poll,
+	.fo_kqfilter = invfo_kqfilter, .fo_stat = opaque_stat,
+	.fo_fill_kinfo = opaque_info, .fo_chmod = invfo_chmod,
+	.fo_chown = invfo_chown, .fo_sendfile = invfo_sendfile,
+	.fo_cmp = file_kcmp_generic, .fo_flags = DFLAG_PASSABLE,
 };
 
-/**
- * drm_syncobj_get_fd - get a file descriptor from a syncobj
- * @syncobj: Sync object to export
- * @p_fd: out parameter with the new file descriptor
- *
- * Exports a sync object created with drm_syncobj_create() as a file descriptor.
- *
- * Returns 0 on success or a negative error value on failure.
- */
-int drm_syncobj_get_fd(struct drm_syncobj *syncobj, int *p_fd)
+int
+drm_syncobj_get_fd(struct drm_syncobj *syncobj, int *p_fd)
 {
-	struct file *file;
-	int fd;
+	struct file *fp;
+	int error;
 
-	fd = get_unused_fd_flags(O_CLOEXEC);
-	if (fd < 0)
-		return fd;
-
-	file = anon_inode_getfile("syncobj_file",
-				  &drm_syncobj_file_fops,
-				  syncobj, 0);
-	if (IS_ERR(file)) {
-		put_unused_fd(fd);
-		return PTR_ERR(file);
-	}
-
+	error = falloc_noinstall(curthread, &fp);
+	if (error)
+		return -error;
 	drm_syncobj_get(syncobj);
-	fd_install(fd, file);
-
-	*p_fd = fd;
-	return 0;
+	atomic_add_int(&syncobj_exports, 1);
+	finit(fp, FREAD, DTYPE_DEV, syncobj, &opaque_ops);
+	error = finstall(curthread, fp, p_fd, O_CLOEXEC, NULL);
+	/* On error this drops the sole reference and runs opaque_close. */
+	fdrop(fp, curthread);
+	return -error;
 }
+
+static struct drm_syncobj *
+opaque_import(int fd)
+{
+	struct drm_syncobj *obj = NULL;
+	struct file *fp;
+
+	if (fget_unlocked(curthread, fd, &cap_no_rights, &fp))
+		return NULL;
+	if (fp->f_ops == &opaque_ops) {
+		obj = fp->f_data;
+		drm_syncobj_get(obj);
+	}
+	fdrop(fp, curthread);
+	return obj;
+}
+#pragma pop_macro("file")
 EXPORT_SYMBOL(drm_syncobj_get_fd);
 
 static int drm_syncobj_handle_to_fd(struct drm_file *file_private,
@@ -759,18 +806,11 @@ static int drm_syncobj_fd_to_handle(struct drm_file *file_private,
 				    int fd, u32 *handle)
 {
 	struct drm_syncobj *syncobj;
-	CLASS(fd, f)(fd);
 	int ret;
 
-	if (fd_empty(f))
+	syncobj = opaque_import(fd);
+	if (!syncobj)
 		return -EINVAL;
-
-	if (fd_file(f)->f_op != &drm_syncobj_file_fops)
-		return -EINVAL;
-
-	/* take a reference to put in the idr */
-	syncobj = fd_file(f)->private_data;
-	drm_syncobj_get(syncobj);
 
 #ifdef __FreeBSD__
 	struct drm_handle *reserved = drm_handle_prepare();
@@ -1134,14 +1174,15 @@ syncobj_sleep_until(volatile u_int *changed, int64_t ns)
 		return (1);
 	}
 	sleepq_add(chan, NULL, "drmsync", SLEEPQ_SLEEP | SLEEPQ_INTERRUPTIBLE, 0);
+	/* Linux ioctl callers can own Giant. The queue is interlocked. */
+	DROP_GIANT();
 	sleepq_set_timeout_sbt(chan, expires, 0, C_ABSOLUTE);
 	error = sleepq_timedwait_sig(chan, 0);
+	PICKUP_GIANT();
 	if (error == EWOULDBLOCK)
 		return (0);
 	if (error != 0) {
-		if (curthread->td_lkpi_task != NULL)
-			linux_schedule_save_interrupt_value(curthread->td_lkpi_task,
-			    -error);
+		drm_call_interrupted(error);
 		return (-ERESTARTSYS);
 	}
 	return (1);
@@ -1406,61 +1447,50 @@ static int drm_syncobj_array_wait(struct drm_device *dev,
 	return 0;
 }
 
-static int drm_syncobj_array_find(struct drm_file *file_private,
-				  void __user *user_handles,
-				  uint32_t count_handles,
-				  struct drm_syncobj ***syncobjs_out)
+/* Small vectors stay in the ioctl frame. For larger sets keep the
+ * copied IDs and pointer vector in a single non-DMA allocation. The whole
+ * handle snapshot is taken before lookup and each occurrence owns a ref. */
+#define DRM_LOCAL_SYNCS 8
+static void
+drm_syncobj_array_free(struct drm_syncobj **objects, uint32_t count,
+    struct drm_syncobj **local)
 {
-	uint32_t i, *handles;
-	struct drm_syncobj **syncobjs;
-	int ret;
-
-	handles = kmalloc_array(count_handles, sizeof(*handles), GFP_KERNEL);
-	if (handles == NULL)
-		return -ENOMEM;
-
-	if (copy_from_user(handles, user_handles,
-			   sizeof(uint32_t) * count_handles)) {
-		ret = -EFAULT;
-		goto err_free_handles;
-	}
-
-	syncobjs = kmalloc_array(count_handles, sizeof(*syncobjs), GFP_KERNEL);
-	if (syncobjs == NULL) {
-		ret = -ENOMEM;
-		goto err_free_handles;
-	}
-
-	for (i = 0; i < count_handles; i++) {
-		syncobjs[i] = drm_syncobj_find(file_private, handles[i]);
-		if (!syncobjs[i]) {
-			ret = -ENOENT;
-			goto err_put_syncobjs;
-		}
-	}
-
-	kfree(handles);
-	*syncobjs_out = syncobjs;
-	return 0;
-
-err_put_syncobjs:
-	while (i-- > 0)
-		drm_syncobj_put(syncobjs[i]);
-	kfree(syncobjs);
-err_free_handles:
-	kfree(handles);
-
-	return ret;
+	for (uint32_t i = 0; i < count; i++)
+		drm_syncobj_put(objects[i]);
+	if (objects != local)
+		free(objects, M_DRMWAIT);
 }
 
-static void drm_syncobj_array_free(struct drm_syncobj **syncobjs,
-				   uint32_t count)
+static int
+drm_syncobj_array_find(struct drm_file *file_private, void __user *user_handles,
+    uint32_t count, struct drm_syncobj ***result, struct drm_syncobj **local)
 {
-	uint32_t i;
+	uint32_t ids[DRM_LOCAL_SYNCS], *handles = ids;
+	struct drm_syncobj **objects = local;
+	size_t bytes;
 
-	for (i = 0; i < count; i++)
-		drm_syncobj_put(syncobjs[i]);
-	kfree(syncobjs);
+	if (!count || __builtin_mul_overflow((size_t)count,
+	    sizeof(*objects) + sizeof(*handles), &bytes))
+		return -EINVAL;
+	if (count > DRM_LOCAL_SYNCS) {
+		objects = malloc(bytes, M_DRMWAIT, bytes > PAGE_SIZE ? M_NOWAIT : M_WAITOK);
+		if (!objects)
+			return -ENOMEM;
+		handles = (uint32_t *)(objects + count);
+	}
+	if (copy_from_user(handles, user_handles, sizeof(*handles) * count)) {
+		drm_syncobj_array_free(objects, 0, local);
+		return -EFAULT;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		objects[i] = drm_syncobj_find(file_private, handles[i]);
+		if (!objects[i]) {
+			drm_syncobj_array_free(objects, i, local);
+			return -ENOENT;
+		}
+	}
+	*result = objects;
+	return 0;
 }
 
 #ifdef __FreeBSD__
@@ -1499,7 +1529,7 @@ drm_syncobj_wait_ioctl(struct drm_device *dev, void *data,
 		       struct drm_file *file_private)
 {
 	struct drm_syncobj_wait *args = data;
-	struct drm_syncobj **syncobjs;
+	struct drm_syncobj **syncobjs, *local[DRM_LOCAL_SYNCS];
 	unsigned int possible_flags;
 	ktime_t t, *tp = NULL;
 	int ret = 0;
@@ -1524,7 +1554,7 @@ drm_syncobj_wait_ioctl(struct drm_device *dev, void *data,
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
 				     args->count_handles,
-				     &syncobjs);
+				     &syncobjs, local);
 	if (ret < 0)
 		return ret;
 
@@ -1536,7 +1566,7 @@ drm_syncobj_wait_ioctl(struct drm_device *dev, void *data,
 	ret = drm_syncobj_array_wait(dev, file_private,
 				     args, NULL, syncobjs, false, tp);
 
-	drm_syncobj_array_free(syncobjs, args->count_handles);
+	drm_syncobj_array_free(syncobjs, args->count_handles, local);
 
 	return ret;
 }
@@ -1546,7 +1576,7 @@ drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data,
 				struct drm_file *file_private)
 {
 	struct drm_syncobj_timeline_wait *args = data;
-	struct drm_syncobj **syncobjs;
+	struct drm_syncobj **syncobjs, *local[DRM_LOCAL_SYNCS];
 	unsigned int possible_flags;
 	ktime_t t, *tp = NULL;
 	int ret = 0;
@@ -1572,7 +1602,7 @@ drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data,
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
 				     args->count_handles,
-				     &syncobjs);
+				     &syncobjs, local);
 	if (ret < 0)
 		return ret;
 
@@ -1584,7 +1614,7 @@ drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data,
 	ret = drm_syncobj_array_wait(dev, file_private,
 				     NULL, args, syncobjs, true, tp);
 
-	drm_syncobj_array_free(syncobjs, args->count_handles);
+	drm_syncobj_array_free(syncobjs, args->count_handles, local);
 
 	return ret;
 }
@@ -1753,7 +1783,7 @@ drm_syncobj_reset_ioctl(struct drm_device *dev, void *data,
 			struct drm_file *file_private)
 {
 	struct drm_syncobj_array *args = data;
-	struct drm_syncobj **syncobjs;
+	struct drm_syncobj **syncobjs, *local[DRM_LOCAL_SYNCS];
 	uint32_t i;
 	int ret;
 
@@ -1773,14 +1803,14 @@ drm_syncobj_reset_ioctl(struct drm_device *dev, void *data,
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
 				     args->count_handles,
-				     &syncobjs);
+				     &syncobjs, local);
 	if (ret < 0)
 		return ret;
 
 	for (i = 0; i < args->count_handles; i++)
 		drm_syncobj_replace_fence(syncobjs[i], NULL);
 
-	drm_syncobj_array_free(syncobjs, args->count_handles);
+	drm_syncobj_array_free(syncobjs, args->count_handles, local);
 
 	return 0;
 }
@@ -1790,7 +1820,7 @@ drm_syncobj_signal_ioctl(struct drm_device *dev, void *data,
 			 struct drm_file *file_private)
 {
 	struct drm_syncobj_array *args = data;
-	struct drm_syncobj **syncobjs;
+	struct drm_syncobj **syncobjs, *local[DRM_LOCAL_SYNCS];
 	uint32_t i;
 	int ret;
 
@@ -1810,7 +1840,7 @@ drm_syncobj_signal_ioctl(struct drm_device *dev, void *data,
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
 				     args->count_handles,
-				     &syncobjs);
+				     &syncobjs, local);
 	if (ret < 0)
 		return ret;
 
@@ -1820,7 +1850,7 @@ drm_syncobj_signal_ioctl(struct drm_device *dev, void *data,
 			break;
 	}
 
-	drm_syncobj_array_free(syncobjs, args->count_handles);
+	drm_syncobj_array_free(syncobjs, args->count_handles, local);
 
 	return ret;
 }
@@ -1830,9 +1860,9 @@ drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
 				  struct drm_file *file_private)
 {
 	struct drm_syncobj_timeline_array *args = data;
-	struct drm_syncobj **syncobjs;
-	struct dma_fence_chain **chains;
-	uint64_t *points;
+	struct drm_syncobj **syncobjs, *local[DRM_LOCAL_SYNCS];
+	struct dma_fence_chain **chains, *inline_chains[DRM_LOCAL_SYNCS];
+	uint64_t *points, inline_points[DRM_LOCAL_SYNCS];
 	uint32_t i, j;
 	int ret;
 
@@ -1848,12 +1878,12 @@ drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
 				     args->count_handles,
-				     &syncobjs);
+				     &syncobjs, local);
 	if (ret < 0)
 		return ret;
 
-	points = kmalloc_array(args->count_handles, sizeof(*points),
-			       GFP_KERNEL);
+	points = args->count_handles <= DRM_LOCAL_SYNCS ? inline_points :
+	    mallocarray(args->count_handles, sizeof(*points), M_DRMWAIT, M_WAITOK);
 	if (!points) {
 		ret = -ENOMEM;
 		goto out;
@@ -1866,7 +1896,8 @@ drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
 		goto err_points;
 	}
 
-	chains = kmalloc_array(args->count_handles, sizeof(void *), GFP_KERNEL);
+	chains = args->count_handles <= DRM_LOCAL_SYNCS ? inline_chains :
+	    mallocarray(args->count_handles, sizeof(*chains), M_DRMWAIT, M_WAITOK);
 	if (!chains) {
 		ret = -ENOMEM;
 		goto err_points;
@@ -1889,11 +1920,13 @@ drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
 		dma_fence_put(fence);
 	}
 err_chains:
-	kfree(chains);
+	if (chains != inline_chains)
+		free(chains, M_DRMWAIT);
 err_points:
-	kfree(points);
+	if (points != inline_points)
+		free(points, M_DRMWAIT);
 out:
-	drm_syncobj_array_free(syncobjs, args->count_handles);
+	drm_syncobj_array_free(syncobjs, args->count_handles, local);
 
 	return ret;
 }
@@ -1902,7 +1935,7 @@ int drm_syncobj_query_ioctl(struct drm_device *dev, void *data,
 			    struct drm_file *file_private)
 {
 	struct drm_syncobj_timeline_array *args = data;
-	struct drm_syncobj **syncobjs;
+	struct drm_syncobj **syncobjs, *local[DRM_LOCAL_SYNCS];
 	uint64_t __user *points = u64_to_user_ptr(args->points);
 	uint32_t i;
 	int ret;
@@ -1919,7 +1952,7 @@ int drm_syncobj_query_ioctl(struct drm_device *dev, void *data,
 	ret = drm_syncobj_array_find(file_private,
 				     u64_to_user_ptr(args->handles),
 				     args->count_handles,
-				     &syncobjs);
+				     &syncobjs, local);
 	if (ret < 0)
 		return ret;
 
@@ -1962,7 +1995,7 @@ int drm_syncobj_query_ioctl(struct drm_device *dev, void *data,
 		if (ret)
 			break;
 	}
-	drm_syncobj_array_free(syncobjs, args->count_handles);
+	drm_syncobj_array_free(syncobjs, args->count_handles, local);
 
 	return ret;
 }

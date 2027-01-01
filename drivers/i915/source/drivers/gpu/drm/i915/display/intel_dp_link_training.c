@@ -21,6 +21,7 @@
  * IN THE SOFTWARE.
  */
 
+#include <drm/drm_userbuf.h>
 #include <drm/display/drm_dp_helper.h>
 
 #include "i915_drv.h"
@@ -1741,7 +1742,7 @@ static int parse_link_rate(struct intel_dp *intel_dp, const char __user *ubuf, s
 	int rate;
 	int ret = 0;
 
-	kbuf = memdup_user_nul(ubuf, len);
+	kbuf = drm_userbuf(ubuf, len, true);
 	if (IS_ERR(kbuf))
 		return PTR_ERR(kbuf);
 
@@ -1839,7 +1840,7 @@ static int parse_lane_count(const char __user *ubuf, size_t len)
 	int lane_count;
 	int ret = 0;
 
-	kbuf = memdup_user_nul(ubuf, len);
+	kbuf = drm_userbuf(ubuf, len, true);
 	if (IS_ERR(kbuf))
 		return PTR_ERR(kbuf);
 
@@ -1915,7 +1916,8 @@ static int i915_dp_max_link_rate_show(void *data, u64 *val)
 
 	return 0;
 }
-DEFINE_DEBUGFS_ATTRIBUTE(i915_dp_max_link_rate_fops, i915_dp_max_link_rate_show, NULL, "%llu\n");
+#include <drm/drm_native_scalar.h>
+DRM_SCALAR_ATTRIBUTE(i915_dp_max_link_rate_fops, i915_dp_max_link_rate_show, NULL, "%llu\n");
 
 static int i915_dp_max_lane_count_show(void *data, u64 *val)
 {
@@ -1934,7 +1936,7 @@ static int i915_dp_max_lane_count_show(void *data, u64 *val)
 
 	return 0;
 }
-DEFINE_DEBUGFS_ATTRIBUTE(i915_dp_max_lane_count_fops, i915_dp_max_lane_count_show, NULL, "%llu\n");
+DRM_SCALAR_ATTRIBUTE(i915_dp_max_lane_count_fops, i915_dp_max_lane_count_show, NULL, "%llu\n");
 
 static int i915_dp_force_link_training_failure_show(void *data, u64 *val)
 {
@@ -1974,7 +1976,7 @@ static int i915_dp_force_link_training_failure_write(void *data, u64 val)
 
 	return 0;
 }
-DEFINE_DEBUGFS_ATTRIBUTE(i915_dp_force_link_training_failure_fops,
+DRM_SCALAR_ATTRIBUTE(i915_dp_force_link_training_failure_fops,
 			 i915_dp_force_link_training_failure_show,
 			 i915_dp_force_link_training_failure_write, "%llu\n");
 
@@ -2015,7 +2017,7 @@ static int i915_dp_force_link_retrain_write(void *data, u64 val)
 
 	return 0;
 }
-DEFINE_DEBUGFS_ATTRIBUTE(i915_dp_force_link_retrain_fops,
+DRM_SCALAR_ATTRIBUTE(i915_dp_force_link_retrain_fops,
 			 i915_dp_force_link_retrain_show,
 			 i915_dp_force_link_retrain_write, "%llu\n");
 

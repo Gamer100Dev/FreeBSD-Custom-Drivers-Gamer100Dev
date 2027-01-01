@@ -7,6 +7,7 @@
 #define _INTEL_GUC_CT_H_
 
 #include "i915_defer.h"
+#include <drm/drm_call.h>
 #include <linux/interrupt.h>
 #include <linux/spinlock.h>
 #include <linux/stackdepot.h>
@@ -27,7 +28,7 @@ static inline bool intel_guc_credit_interrupted(unsigned int ms)
 	if (error == EWOULDBLOCK)
 		return false;
 	if (error)
-		linux_schedule_save_interrupt_value(current, -error);
+		drm_call_interrupted(error);
 	return error != 0;
 #else
 	return msleep_interruptible(ms) != 0;

@@ -688,7 +688,7 @@ int intel_vblank_evade(struct intel_vblank_evade_ctx *evade)
 	struct intel_display *display = to_intel_display(crtc);
 	long timeout = msecs_to_jiffies_timeout(1);
 	wait_queue_head_t *wq = drm_crtc_vblank_waitqueue(&crtc->base);
-	DEFINE_WAIT(wait);
+	struct drm_sleep wait = {0};
 	int scanline;
 
 	if (evade->min <= 0 || evade->max <= 0)
@@ -700,7 +700,7 @@ int intel_vblank_evade(struct intel_vblank_evade_ctx *evade)
 		 * other CPUs can see the task state update by the time we
 		 * read the scanline.
 		 */
-		prepare_to_wait(wq, &wait, TASK_UNINTERRUPTIBLE);
+		drm_sleep_arm(wq, &wait, TASK_UNINTERRUPTIBLE);
 
 		scanline = intel_get_crtc_scanline(crtc);
 		if (scanline < evade->min || scanline > evade->max)
@@ -717,14 +717,16 @@ int intel_vblank_evade(struct intel_vblank_evade_ctx *evade)
 		local_irq_enable();
 #endif
 
-		timeout = schedule_timeout(timeout);
+		unsigned long start = ticksl;
+		drm_sleep_block(&wait, timeout, NULL);
+		timeout = drm_wait_remaining(timeout, start);
 
 #ifdef __linux__
 		local_irq_disable();
 #endif
 	}
 
-	finish_wait(wq, &wait);
+	drm_sleep_end(wq, &wait);
 
 	/*
 	 * On VLV/CHV DSI the scanline counter would appear to

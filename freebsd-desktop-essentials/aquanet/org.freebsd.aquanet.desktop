@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=AquaNet
+Comment=Manage FreeBSD connections
+Exec=aquanet
+Icon=network-wireless
+Categories=Network;

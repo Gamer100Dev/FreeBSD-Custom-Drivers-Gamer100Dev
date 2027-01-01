@@ -28,6 +28,7 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
+#include <drm/drm_heap.h>
 #include <drm/display/drm_ddc.h>
 #include <drm/display/drm_display_dump.h>
 #include <drm/display/drm_cta.h>
@@ -2078,7 +2079,6 @@ EXPORT_SYMBOL(drm_edid_valid);
 static struct edid *edid_filter_invalid_blocks(struct edid *edid,
 					       size_t *alloc_size)
 {
-	struct edid *new;
 	int i, valid_blocks = 0;
 
 	/*
@@ -2108,11 +2108,9 @@ static struct edid *edid_filter_invalid_blocks(struct edid *edid,
 
 	*alloc_size = edid_size_by_blocks(valid_blocks);
 
-	new = krealloc(edid, *alloc_size, GFP_KERNEL);
-	if (!new)
-		kfree(edid);
-
-	return new;
+	/* Compacted blocks are already at the front. alloc_size records
+	 * the logical length, so shrinking never needs a second buffer. */
+	return edid;
 }
 
 #define DDC_SEGMENT_ADDR 0x30
@@ -2371,7 +2369,7 @@ static struct edid *_drm_do_get_edid(struct drm_connector *connector,
 		goto ok;
 	}
 
-	edid = kmalloc(alloc_size, GFP_KERNEL);
+	edid = malloc(alloc_size, M_DRMHEAP, M_WAITOK);
 	if (!edid)
 		return NULL;
 
@@ -2400,7 +2398,7 @@ static struct edid *_drm_do_get_edid(struct drm_connector *connector,
 		goto ok;
 
 	alloc_size = edid_size(edid);
-	new = krealloc(edid, alloc_size, GFP_KERNEL);
+	new = realloc(edid, alloc_size, M_DRMHEAP, M_WAITOK);
 	if (!new)
 		goto fail;
 	edid = new;
@@ -2432,7 +2430,7 @@ static struct edid *_drm_do_get_edid(struct drm_connector *connector,
 			if (eeodb > num_blocks) {
 				num_blocks = eeodb;
 				alloc_size = edid_size_by_blocks(num_blocks);
-				new = krealloc(edid, alloc_size, GFP_KERNEL);
+				new = realloc(edid, alloc_size, M_DRMHEAP, M_WAITOK);
 				if (!new)
 					goto fail;
 				edid = new;
@@ -6028,7 +6026,9 @@ static void parse_cta_vdb(struct drm_connector *connector, const struct cea_db *
 		return;
 
 	/* Gracefully handle multiple VDBs, however unlikely that is */
-	vics = krealloc(info->vics, info->vics_len + len, GFP_KERNEL);
+	if (info->vics_len < 0 || info->vics_len > INT_MAX - len)
+		return;
+	vics = realloc(info->vics, info->vics_len + len, M_DRMHEAP, M_WAITOK);
 	if (!vics)
 		return;
 

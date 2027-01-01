@@ -5,6 +5,7 @@
  */
 
 #include <linux/anon_inodes.h>
+#include <drm/drm_mapping_file.h>
 #include <linux/mman.h>
 #include <linux/pfn_t.h>
 #include <linux/sizes.h>
@@ -1133,20 +1134,20 @@ static struct file *mmap_singleton(struct drm_i915_private *i915)
 	}
 	mtx_unlock(lock);
 
-	fresh = anon_inode_getfile("i915.gem", &singleton_fops, i915, O_RDWR);
+	fresh = drm_mapping_file(&singleton_fops, i915);
 	if (IS_ERR(fresh))
 		return fresh;
-	drm_dev_get(&i915->drm);
 	mtx_lock(lock);
 	file = i915->gem.mmap_singleton;
 	if (!file || !refcount_acquire_if_not_zero(&file->f_count)) {
+		drm_dev_get(&i915->drm);
 		i915->gem.mmap_singleton = fresh;
 		mtx_unlock(lock);
 		return fresh;
 	}
 	mtx_unlock(lock);
 	/* A racing installer won. Never run release under the pool lock. */
-	fput(fresh);
+	drm_mapping_discard(fresh);
 	return file;
 }
 
@@ -1184,10 +1185,10 @@ i915_gem_object_mmap(struct drm_i915_gem_object *obj,
 	 * we prefer to use an anonymous file for their mmaps.
 	 */
 	/* Transfer the acquired reference directly into the unpublished
-	 * VMA. linux_cdev_handle_free consumes it on rollback or close. */
+	 * VMA. The native pager consumes it on rollback or close. */
 	struct file *previous = vma->vm_file;
 	vma->vm_file = anon;
-	fput(previous);
+	drm_mapping_drop(previous);
 
 	if (obj->ops->mmap_ops) {
 		vma->vm_page_prot = pgprot_decrypted(vm_get_page_prot(vma->vm_flags));
@@ -1253,6 +1254,12 @@ int i915_gem_mmap(struct file *filp, struct vm_area_struct *vma)
 					    vma->vm_pgoff,
 					    vma_pages(vma));
 	if (node && drm_vma_node_is_allowed(node, priv)) {
+#ifdef __FreeBSD__
+		/* All aliases must address the same pager pages. Preserve
+		 * the authorised subrange in the VM map, not the shared VMA. */
+		vma->vm_pgoff = drm_vma_node_start(node);
+		vma->vm_end = IDX_TO_OFF(drm_vma_node_size(node));
+#endif
 		/*
 		 * Skip 0-refcnted objects as it is in the process of being
 		 * destroyed and will be invalid when the vma manager lock

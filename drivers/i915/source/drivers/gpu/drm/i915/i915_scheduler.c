@@ -532,11 +532,6 @@ struct taskqueue *i915_g2h_queue, *i915_destroy_queue, *i915_slpc_queue;
 struct taskqueue *i915_completion_queue, *i915_render_queue;
 struct taskqueue *i915_front_flush_queue;
 
-static void i915_worker_enter(void *arg)
-{
-	/* Some DRM callbacks first use current under a spin lock. */
-	(void)current;
-}
 
 static int start_queue(struct taskqueue **q, const char *name, int threads)
 {
@@ -545,7 +540,6 @@ static int start_queue(struct taskqueue **q, const char *name, int threads)
 	*q = taskqueue_create_fast(name, M_WAITOK, taskqueue_thread_enqueue, q);
 	if (!*q)
 		return -ENOMEM;
-	taskqueue_set_callback(*q, TASKQUEUE_CALLBACK_TYPE_INIT, i915_worker_enter, NULL);
 	error = taskqueue_start_threads(q, threads, PRI_MIN_KERN, "%s", name);
 	if (error) {
 		taskqueue_free(*q);
@@ -705,7 +699,10 @@ void i915_defer_wait(struct i915_defer *t)
 			break;
 		}
 		sleepq_add(t, NULL, "i915idle", SLEEPQ_SLEEP, 0);
+		/* Linux ioctl callers can own Giant. The queue is interlocked. */
+		DROP_GIANT();
 		sleepq_wait(t, PWAIT);
+		PICKUP_GIANT();
 	}
 }
 

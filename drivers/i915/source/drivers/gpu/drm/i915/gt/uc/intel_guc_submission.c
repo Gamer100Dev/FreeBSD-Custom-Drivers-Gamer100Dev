@@ -4,6 +4,7 @@
  */
 
 #include <linux/circ_buf.h>
+#include <drm/drm_call.h>
 
 #include "gem/i915_gem_context.h"
 #include "gem/i915_gem_lmem.h"
@@ -677,7 +678,7 @@ static int guc_wait_replies(atomic_t *count, bool interruptible, long timeout)
 	while (atomic_read(count)) {
 		if (error && error != EWOULDBLOCK) {
 			sleepq_release(count);
-			linux_schedule_save_interrupt_value(current, -error);
+			drm_call_interrupted(error);
 			return -EINTR;
 		}
 		if (sbinuptime() >= deadline) {

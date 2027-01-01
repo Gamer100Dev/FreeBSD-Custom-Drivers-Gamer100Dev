@@ -1,0 +1,4 @@
+<policyconfig><vendor>FreeBSD Desktop Essentials</vendor>
+<action id="org.freebsd.profiles.switch"><description>Authorize profiles.switch</description><message>Authorization required for profiles.switch</message><defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults></action>
+<action id="org.freebsd.profiles.hold"><description>Authorize profiles.hold</description><message>Authorization required for profiles.hold</message><defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults></action>
+</policyconfig>

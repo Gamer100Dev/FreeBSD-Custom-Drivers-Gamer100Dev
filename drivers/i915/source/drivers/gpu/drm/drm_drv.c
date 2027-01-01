@@ -29,11 +29,13 @@
 #include <linux/debugfs.h>
 #include <linux/fs.h>
 #include <linux/module.h>
+#include <linux/workqueue.h>
 #include <linux/moduleparam.h>
 #include <linux/mount.h>
 #include <linux/pseudo_fs.h>
 #include <linux/slab.h>
 #ifdef DRM_NATIVE_FREEBSD
+#include <drm/drm_parent.h>
 #include <drm/drm_readers.h>
 #else
 #include <linux/srcu.h>
@@ -54,6 +56,8 @@
 
 #include "drm_crtc_internal.h"
 #include "drm_internal.h"
+#include <drm/drm_native_owner.h>
+#include <drm/drm_native_nodes.h>
 
 MODULE_AUTHOR("Gareth Hughes, Leif Delgass, José Fonseca, Jon Smirl");
 MODULE_DESCRIPTION("DRM shared core routines");
@@ -134,7 +138,10 @@ static void drm_minor_alloc_release(struct drm_device *dev, void *data)
 
 	WARN_ON(dev != minor->dev);
 
-	put_device(minor->kdev);
+	if (!IS_ERR_OR_NULL(minor->kdev)) {
+		drm_node_disconnect(minor->kdev);
+		drm_node_drop(minor->kdev);
+	}
 
 #if defined(DRM_NATIVE_FREEBSD) && !defined(CONFIG_DRM_ACCEL)
 	drm_handle_remove(drm_minor_get_xa(minor->type), minor->index);
@@ -223,7 +230,7 @@ static int drm_minor_register(struct drm_device *dev, enum drm_minor_type type)
 		}
 	}
 
-	ret = device_add(minor->kdev);
+	ret = drm_node_publish(minor->kdev);
 	if (ret)
 		goto err_debugfs;
 
@@ -262,7 +269,7 @@ static void drm_minor_unregister(struct drm_device *dev, enum drm_minor_type typ
 	xa_store(drm_minor_get_xa(type), minor->index, NULL, GFP_KERNEL);
 #endif
 
-	device_del(minor->kdev);
+	drm_node_disconnect(minor->kdev);
 	dev_set_drvdata(minor->kdev, NULL); /* safety belt */
 	drm_debugfs_unregister(minor);
 }
@@ -307,6 +314,27 @@ struct drm_minor *drm_minor_acquire(struct xarray *minor_xa, unsigned int minor_
 	}
 
 	return minor;
+}
+
+/* si_drv2 carries only a 1-based numeric index. Acquire a live
+ * reference through the minor table and verify the actual cdev. */
+struct drm_minor *
+drm_open_minor(struct vnode *vn)
+{
+	struct drm_minor *m;
+	uintptr_t token;
+
+	if (!vn || !vn->v_rdev)
+		return ERR_PTR(-ENODEV);
+	token = atomic_load_acq_ptr((volatile uintptr_t *)&vn->v_rdev->si_drv2);
+	if (!token || token > UINT_MAX)
+		return ERR_PTR(-ENODEV);
+	m = drm_minor_acquire(&drm_minors_xa, (unsigned)token - 1);
+	if (!IS_ERR(m) && m->bsd_device != vn->v_rdev) {
+		drm_minor_release(m);
+		return ERR_PTR(-ENODEV);
+	}
+	return m;
 }
 
 void drm_minor_release(struct drm_minor *minor)
@@ -670,7 +698,7 @@ static void drm_dev_init_release(struct drm_device *dev, void *res)
 	drm_fs_inode_free(dev->anon_inode);
 #endif
 
-	put_device(dev->dev);
+	drm_node_drop(dev->dev);
 	/* Prevent use-after-free in drm_managed_release when debugging is
 	 * enabled. Slightly awkward, but can't really be helped. */
 	dev->dev = NULL;
@@ -696,7 +724,6 @@ static int drm_dev_init(struct drm_device *dev,
 		return -EINVAL;
 
 	kref_init(&dev->ref);
-	dev->dev = get_device(parent);
 	dev->driver = driver;
 
 	INIT_LIST_HEAD(&dev->managed.resources);
@@ -712,6 +739,7 @@ static int drm_dev_init(struct drm_device *dev,
 		return -EINVAL;
 	}
 
+	dev->dev = get_device(parent);
 	INIT_LIST_HEAD(&dev->filelist);
 	INIT_LIST_HEAD(&dev->filelist_internal);
 	INIT_LIST_HEAD(&dev->clientlist);
@@ -797,7 +825,7 @@ static int devm_drm_dev_init(struct device *parent,
 	if (ret)
 		return ret;
 
-	return devm_add_action_or_reset(parent,
+	return drm_parent_rollback(parent,
 					devm_drm_dev_init_release, dev);
 }
 
@@ -825,6 +853,33 @@ void *__devm_drm_dev_alloc(struct device *parent,
 }
 EXPORT_SYMBOL(__devm_drm_dev_alloc);
 
+struct drm_device *
+drm_owner_alloc(const struct drm_driver *driver, struct device *parent,
+    size_t size)
+{
+	struct drm_device *dev;
+	int ret;
+
+	if (size < sizeof(*dev))
+		return ERR_PTR(-EINVAL);
+	dev = kzalloc(size, GFP_KERNEL);
+	if (!dev) {
+		DRM_ERROR("DRM owner allocation failed (%zu bytes)\n", size);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	ret = drm_dev_init(dev, driver, parent);
+	if (ret) {
+		DRM_ERROR("DRM owner initialization failed (%d)\n", ret);
+		kfree(dev);
+		return ERR_PTR(ret);
+	}
+
+	drmm_add_final_kfree(dev, dev);
+
+	return dev;
+}
+
 /**
  * drm_dev_alloc - Allocate new DRM device
  * @driver: DRM driver to allocate device for
@@ -840,22 +895,7 @@ EXPORT_SYMBOL(__devm_drm_dev_alloc);
 struct drm_device *drm_dev_alloc(const struct drm_driver *driver,
 				 struct device *parent)
 {
-	struct drm_device *dev;
-	int ret;
-
-	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
-	if (!dev)
-		return ERR_PTR(-ENOMEM);
-
-	ret = drm_dev_init(dev, driver, parent);
-	if (ret) {
-		kfree(dev);
-		return ERR_PTR(ret);
-	}
-
-	drmm_add_final_kfree(dev, dev);
-
-	return dev;
+	return drm_owner_alloc(driver, parent, sizeof(struct drm_device));
 }
 EXPORT_SYMBOL(drm_dev_alloc);
 
@@ -910,7 +950,7 @@ EXPORT_SYMBOL(drm_dev_put);
 static int create_compat_control_link(struct drm_device *dev)
 {
 	struct drm_minor *minor;
-	char *name;
+	char name[32];
 	int ret;
 
 	if (!drm_core_check_feature(dev, DRIVER_MODESET))
@@ -929,15 +969,12 @@ static int create_compat_control_link(struct drm_device *dev)
 	 * Old controlD chardev have been allocated in the range
 	 * 64-127.
 	 */
-	name = kasprintf(GFP_KERNEL, "controlD%d", minor->index + 64);
-	if (!name)
-		return -ENOMEM;
+	snprintf(name, sizeof(name), "controlD%d", minor->index + 64);
 
 	ret = sysfs_create_link(minor->kdev->kobj.parent,
 				&minor->kdev->kobj,
 				name);
 
-	kfree(name);
 
 	return ret;
 }
@@ -945,7 +982,7 @@ static int create_compat_control_link(struct drm_device *dev)
 static void remove_compat_control_link(struct drm_device *dev)
 {
 	struct drm_minor *minor;
-	char *name;
+	char name[32];
 
 	if (!drm_core_check_feature(dev, DRIVER_MODESET))
 		return;
@@ -954,13 +991,10 @@ static void remove_compat_control_link(struct drm_device *dev)
 	if (!minor)
 		return;
 
-	name = kasprintf(GFP_KERNEL, "controlD%d", minor->index + 64);
-	if (!name)
-		return;
+	snprintf(name, sizeof(name), "controlD%d", minor->index + 64);
 
 	sysfs_remove_link(minor->kdev->kobj.parent, name);
 
-	kfree(name);
 }
 
 /**
@@ -1129,7 +1163,7 @@ static int drm_stub_open(struct inode *inode, struct file *filp)
 
 	DRM_DEBUG("\n");
 
-	minor = drm_minor_acquire(&drm_minors_xa, iminor(inode));
+	minor = drm_open_minor(inode);
 	if (IS_ERR(minor))
 		return PTR_ERR(minor);
 
@@ -1159,10 +1193,11 @@ static const struct file_operations drm_stub_fops = {
 
 static void drm_core_exit(void)
 {
+	drm_core_init_complete = false;
 	drm_privacy_screen_lookup_exit();
 	drm_panic_exit();
 	accel_core_exit();
-	unregister_chrdev(DRM_MAJOR, "drm");
+	drm_nodes_destroy();
 #ifdef DRM_NATIVE_FREEBSD
 	drm_readers_drain(&drm_unplug_readers, NULL);
 #endif
@@ -1176,37 +1211,37 @@ static void drm_core_exit(void)
 	WARN_ON(!xa_empty(&drm_minors_xa));
 #endif
 	drm_connector_ida_destroy();
+	drm_jobs_stop();
 }
 
 static int __init drm_core_init(void)
 {
 	int ret;
 
+	ret = drm_jobs_start();
+	if (ret)
+		return ret;
 	drm_connector_ida_init();
 	drm_memcpy_init_early();
 
 	ret = drm_sysfs_init();
 	if (ret < 0) {
 		DRM_ERROR("Cannot create DRM class: %d\n", ret);
-		goto error;
+		goto fail_class;
 	}
 
 #ifdef CONFIG_DEBUG_FS
 	drm_debugfs_root = debugfs_create_dir("dri", NULL);
 #endif
 
-#ifdef __linux__
-	ret = register_chrdev(DRM_MAJOR, "drm", &drm_stub_fops);
-#else
-	ret = register_chrdev_p(DRM_MAJOR, "drm", &drm_stub_fops,
+	ret = drm_nodes_create(&drm_stub_fops,
 	    DRM_DEV_UID, DRM_DEV_GID, DRM_DEV_MODE);
-#endif
 	if (ret < 0)
-		goto error;
+		goto fail_chrdev;
 
 	ret = accel_core_init();
 	if (ret < 0)
-		goto error;
+		goto fail_accel;
 
 	drm_panic_init();
 
@@ -1217,8 +1252,17 @@ static int __init drm_core_init(void)
 	DRM_DEBUG("Initialized\n");
 	return 0;
 
-error:
-	drm_core_exit();
+/* Release only registrations acquired by this invocation. */
+fail_accel:
+	drm_nodes_destroy();
+fail_chrdev:
+#ifdef CONFIG_DEBUG_FS
+	debugfs_remove(drm_debugfs_root);
+#endif
+	drm_sysfs_destroy();
+fail_class:
+	drm_connector_ida_destroy();
+	drm_jobs_stop();
 	return ret;
 }
 

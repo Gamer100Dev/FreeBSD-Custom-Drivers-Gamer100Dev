@@ -152,6 +152,11 @@ extern struct class *drm_class;
 
 int drm_sysfs_init(void);
 void drm_sysfs_destroy(void);
+struct vnode;
+void drm_node_disconnect(struct device *);
+void drm_node_drop(struct device *);
+int drm_node_publish(struct device *);
+struct drm_minor *drm_open_minor(struct vnode *);
 struct device *drm_sysfs_minor_alloc(struct drm_minor *minor);
 int drm_sysfs_connector_add(struct drm_connector *connector);
 int drm_sysfs_connector_add_late(struct drm_connector *connector);

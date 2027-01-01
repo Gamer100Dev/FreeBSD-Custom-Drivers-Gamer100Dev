@@ -107,20 +107,17 @@ static void engine_retire(struct work_struct *work)
 #ifdef __FreeBSD__
 /* Same threaded pool, no executor-list traversal. IDLE=0, RUNNING=1,
  * KICKED=2. A racing producer either requests a replay or queues a task.
- * Keep the Linux current-work identity for downstream callbacks.
+ * Keep the native worker identity for downstream callbacks.
  */
 static void retire_task(void *arg, int pending)
 {
 	struct intel_engine_cs *engine = arg;
-	struct task_struct *self = current;
-	struct work_struct *saved = self->work;
-
-	self->work = &engine->retire_work;
+	struct work_struct *saved = drm_job_swap(&engine->retire_work);
 	do {
 		atomic_swap_int(&engine->retire_state, 1);
 		engine_retire(&engine->retire_work);
 	} while (!atomic_cmpset_int(&engine->retire_state, 1, 0));
-	self->work = saved;
+	drm_job_swap(saved);
 }
 #endif
 

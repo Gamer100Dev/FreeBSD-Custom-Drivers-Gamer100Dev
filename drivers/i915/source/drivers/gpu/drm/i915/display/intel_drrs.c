@@ -385,7 +385,8 @@ out:
 	return ret;
 }
 
-DEFINE_DEBUGFS_ATTRIBUTE(intel_drrs_debugfs_ctl_fops,
+#include <drm/drm_native_scalar.h>
+DRM_SCALAR_ATTRIBUTE(intel_drrs_debugfs_ctl_fops,
 			 NULL, intel_drrs_debugfs_ctl_set, "%llu\n");
 
 void intel_drrs_crtc_debugfs_add(struct intel_crtc *crtc)

@@ -23,6 +23,8 @@
  * OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <drm/drm_userbuf.h>
+#include <drm/drm_subject.h>
 #include <drm/display/drm_cta.h>
 #include <linux/debugfs.h>
 #include <linux/export.h>
@@ -96,33 +98,20 @@ static int drm_clients_info(struct seq_file *m, void *data)
 	mutex_lock(&dev->filelist_mutex);
 	list_for_each_entry_reverse(priv, &dev->filelist, lhead) {
 		bool is_current_master = drm_is_current_master(priv);
-		struct task_struct *task;
-#ifdef __linux__
-		struct pid *pid;
-#elif defined(__FreeBSD__)
-		pid_t pid;
-#endif
+		char comm[MAXCOMLEN + 1];
+		pid_t pid = READ_ONCE(priv->pid);
 
-		rcu_read_lock(); /* Locks priv->pid and pid_task()->comm! */
-#ifdef __linux__
-		pid = rcu_dereference(priv->pid);
-		task = pid_task(pid, PIDTYPE_TGID);
-		uid = task ? __task_cred(task)->euid : GLOBAL_ROOT_UID;
-#elif defined(__FreeBSD__)
-		// BSDFIXME: No PIDTYPE_TGID support.
-		pid = priv->pid;
-		task = pid_task(pid, PIDTYPE_PID);
-		uid = task ? task_euid(task) : 0;
-#endif
+		uid = 0;
+		if (drm_subject(pid, comm, sizeof(comm), &uid) < 0)
+			strlcpy(comm, "<unknown>", sizeof(comm));
 		seq_printf(m, "%20s %5d %3d   %c    %c %5d %10u\n",
-			   task ? task->comm : "<unknown>",
+			   comm,
 			   pid_vnr(pid),
 			   priv->minor->index,
 			   is_current_master ? 'y' : 'n',
 			   priv->authenticated ? 'y' : 'n',
 			   from_kuid_munged(seq_user_ns(m), uid),
 			   priv->magic);
-		rcu_read_unlock();
 	}
 	mutex_unlock(&dev->filelist_mutex);
 	return 0;
@@ -480,7 +469,7 @@ static ssize_t edid_write(struct file *file, const char __user *ubuf,
 	char *buf;
 	int ret;
 
-	buf = memdup_user(ubuf, len);
+	buf = drm_userbuf(ubuf, len, false);
 	if (IS_ERR(buf))
 		return PTR_ERR(buf);
 
@@ -743,14 +732,11 @@ void drm_debugfs_crtc_add(struct drm_crtc *crtc)
 {
 	struct drm_device *dev = crtc->dev;
 	struct dentry *root;
-	char *name;
+	char name[32];
 
-	name = kasprintf(GFP_KERNEL, "crtc-%d", crtc->index);
-	if (!name)
-		return;
+	snprintf(name, sizeof(name), "crtc-%d", crtc->index);
 
 	root = debugfs_create_dir(name, dev->debugfs_root);
-	kfree(name);
 
 	crtc->debugfs_entry = root;
 
@@ -801,14 +787,11 @@ void drm_debugfs_encoder_add(struct drm_encoder *encoder)
 {
 	struct drm_minor *minor = encoder->dev->primary;
 	struct dentry *root;
-	char *name;
+	char name[32];
 
-	name = kasprintf(GFP_KERNEL, "encoder-%d", encoder->index);
-	if (!name)
-		return;
+	snprintf(name, sizeof(name), "encoder-%d", encoder->index);
 
 	root = debugfs_create_dir(name, minor->debugfs_root);
-	kfree(name);
 
 	encoder->debugfs_entry = root;
 

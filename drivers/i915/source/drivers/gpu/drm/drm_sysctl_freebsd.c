@@ -236,45 +236,48 @@ done:
 static int drm_clients_info DRM_SYSCTL_HANDLER_ARGS
 {
 	struct drm_device *dev = arg1;
-	struct drm_file *priv, *tempprivs;
+	struct drm_file *priv;
+	struct client_snapshot {
+		char name[SPECNAMELEN + 1];
+		pid_t pid;
+		unsigned int magic;
+		unsigned long ioctls;
+		bool authenticated;
+	} *rows = NULL;
 	char buf[128];
 	int retcode;
-	int privcount, i;
+	size_t count = 0, i = 0;
 
-	mutex_lock(&dev->struct_mutex);
-
-	privcount = 0;
+	/* Match the lock used by open and close. A snapshot holds no
+	 * references into a file or minor after dropping the lock. */
+	mutex_lock(&dev->filelist_mutex);
 	list_for_each_entry(priv, &dev->filelist, lhead)
-		privcount++;
-
-	tempprivs = malloc(sizeof(struct drm_file) * privcount, DRM_MEM_DRIVER,
-	    M_NOWAIT);
-	if (tempprivs == NULL) {
-		mutex_unlock(&dev->struct_mutex);
-		return ENOMEM;
+		count++;
+	if (count) {
+		rows = mallocarray(count, sizeof(*rows), DRM_MEM_DRIVER, M_NOWAIT);
+		if (!rows) {
+			mutex_unlock(&dev->filelist_mutex);
+			return ENOMEM;
+		}
 	}
-	i = 0;
-	list_for_each_entry(priv, &dev->filelist, lhead)
-		tempprivs[i++] = *priv;
+	list_for_each_entry(priv, &dev->filelist, lhead) {
+		struct client_snapshot *r = &rows[i++];
+		strlcpy(r->name, devtoname(priv->minor->bsd_device), sizeof(r->name));
+		r->pid = READ_ONCE(priv->pid);
+		r->magic = READ_ONCE(priv->magic);
+		r->ioctls = READ_ONCE(priv->ioctl_count);
+		r->authenticated = priv->authenticated;
+	}
+	mutex_unlock(&dev->filelist_mutex);
 
-	mutex_unlock(&dev->struct_mutex);
-
-	DRM_SYSCTL_PRINT(
-	    "\na dev            pid   uid      magic     ioctls\n");
-	for (i = 0; i < privcount; i++) {
-		priv = &tempprivs[i];
+	DRM_SYSCTL_PRINT("\na dev            pid   uid      magic     ioctls\n");
+	for (i = 0; i < count; i++)
 		DRM_SYSCTL_PRINT("%c %-12s %5d %5d %10u %10lu\n",
-			       priv->authenticated ? 'y' : 'n',
-			       devtoname(priv->minor->bsd_device),
-			       priv->pid,
-				 0,
-			       priv->magic,
-			       priv->ioctl_count);
-	}
-
-	SYSCTL_OUT(req, "", 1);
+		    rows[i].authenticated ? 'y' : 'n', rows[i].name,
+		    rows[i].pid, 0, rows[i].magic, rows[i].ioctls);
+	retcode = SYSCTL_OUT(req, "", 1);
 done:
-	free(tempprivs, DRM_MEM_DRIVER);
+	free(rows, DRM_MEM_DRIVER);
 	return retcode;
 }
 

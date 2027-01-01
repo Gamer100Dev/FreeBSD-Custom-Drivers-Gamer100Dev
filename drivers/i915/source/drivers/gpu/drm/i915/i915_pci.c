@@ -906,7 +906,6 @@ i915_shutdown_final(void *arg, int howto)
 	    mtx_owned(&Giant) || i915->shutdown_done)
 		return;
 
-	linux_set_current(curthread);
 	drm_info(&i915->drm, "early GuC shutdown before module shutdown\n");
 	i915_driver_shutdown(i915);
 	i915->shutdown_done = true;
@@ -930,6 +929,8 @@ static void i915_pci_remove(struct pci_dev *pdev)
 #endif
 	i915_driver_remove(i915);
 	pci_set_drvdata(pdev, NULL);
+	/* Mappings and open files may retain independent references. */
+	drm_dev_put(&i915->drm);
 }
 
 /* is device_id present in comma separated list of ids */
@@ -1095,6 +1096,9 @@ static void i915_pci_shutdown(struct pci_dev *pdev)
 	i915_driver_shutdown(i915);
 }
 
+#ifdef DRM_NATIVE_FREEBSD
+#include "i915_newbus.inc"
+#else
 static struct pci_driver i915_pci_driver = {
 #ifdef __linux__
 	.name = DRIVER_NAME,
@@ -1117,3 +1121,4 @@ void i915_pci_unregister_driver(void)
 {
 	pci_unregister_driver(&i915_pci_driver);
 }
+#endif

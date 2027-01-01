@@ -1,0 +1,3 @@
+module org.freebsd.aquanet
+plugin aquaplugin
+Panel 1.0 Panel.qml

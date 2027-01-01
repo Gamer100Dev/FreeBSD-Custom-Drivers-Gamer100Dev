@@ -95,7 +95,8 @@ static int guc_sched_disable_delay_ms_set(void *data, u64 val)
 
 	return 0;
 }
-DEFINE_SIMPLE_ATTRIBUTE(guc_sched_disable_delay_ms_fops,
+#include <drm/drm_native_scalar.h>
+DRM_SCALAR_ATTRIBUTE(guc_sched_disable_delay_ms_fops,
 			guc_sched_disable_delay_ms_get,
 			guc_sched_disable_delay_ms_set, "%lld\n");
 
@@ -125,7 +126,7 @@ static int guc_sched_disable_gucid_threshold_set(void *data, u64 val)
 
 	return 0;
 }
-DEFINE_SIMPLE_ATTRIBUTE(guc_sched_disable_gucid_threshold_fops,
+DRM_SCALAR_ATTRIBUTE(guc_sched_disable_gucid_threshold_fops,
 			guc_sched_disable_gucid_threshold_get,
 			guc_sched_disable_gucid_threshold_set, "%lld\n");
 

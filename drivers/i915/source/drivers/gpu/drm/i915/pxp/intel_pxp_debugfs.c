@@ -65,7 +65,8 @@ static int pxp_terminate_set(void *data, u64 val)
 	return 0;
 }
 
-DEFINE_SIMPLE_ATTRIBUTE(pxp_terminate_fops, pxp_terminate_get, pxp_terminate_set, "%llx\n");
+#include <drm/drm_native_scalar.h>
+DRM_SCALAR_ATTRIBUTE(pxp_terminate_fops, pxp_terminate_get, pxp_terminate_set, "%llx\n");
 
 void intel_pxp_debugfs_register(struct intel_pxp *pxp)
 {

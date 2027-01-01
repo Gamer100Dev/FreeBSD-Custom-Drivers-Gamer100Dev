@@ -2,12 +2,22 @@
 
 FreeBSD kernel drivers for Intel Alder Lake graphics, MediaTek MT7902 Wi-Fi and Bluetooth, Realtek RTL8822BU USB Wi-Fi, and wired Sony Sixaxis/DualShock 3 controllers.
 
+## Build and install r035 with Desktop Essentials
+
+On a fresh FreeBSD 15.2-RELEASE amd64 installation with Git and sudo or doas, run as a regular user from the repository root.
+
+```sh
+sh tools/freebsd-stack.sh all
+```
+
+This builds the custom GENERIC kernel, Intel graphics, MT7902 Wi-Fi and Bluetooth support, and [Desktop Essentials](freebsd-desktop-essentials) with the power daemon, AquaNet and AquaBlue. Read the [hardware requirements, trial boot and recovery steps](drivers/i915/README.md) before installing. Other devices below have separate installers.
+
 ## Drivers
 
 | Device | FreeBSD module | Source | Setup |
 | --- | --- | --- | --- |
 | MediaTek MT7902 PCIe Wi-Fi | `if_mt7902_native` | [MT7902 driver](drivers/mt7902) | [Wi-Fi setup](docs/NATIVE-MT7902-AUTOSTART.md) |
-| MediaTek MT7902 companion USB Bluetooth | `ng_ubt_mt7902` | [Bluetooth firmware bootstrap](drivers/mt7902/ng_ubt_mt7902.c) | [MT7902 driver notes](drivers/mt7902/README.md) |
+| MediaTek MT7902 companion USB Bluetooth | `ng_ubt` with `mt7902bt` | [Firmware helper](tools/mt7902bt.c) | [Bluetooth setup](docs/mt7902-bluetooth.md) |
 | Realtek RTL8822BU USB Wi-Fi (`0bda:b812`) | `if_rtw88_native` | [Native RTW88 driver](drivers/rtw88/native) | [Boot and USB hotplug](docs/NATIVE-RTW88-AUTOSTART.md) |
 | Wired Sony Sixaxis/DualShock 3 (`054c:0268`) | `ps3joy` | [PS3 controller driver](drivers/ps3joy) | [Input checks and SDL2 setup](docs/DRIVER-VALIDATION.md#wired-sony-controller) |
 
@@ -51,7 +61,7 @@ The native driver supports station and monitor interfaces. On association it sen
 
 ## Intel Alder Lake graphics
 
-[DRM-NATIVE r023 for FreeBSD 15.2 amd64](drivers/i915/README.md) includes the Intel i915, DRM, DMA-BUF and TTM sources, matching FreeBSD kernel patch, build script and tested Alder Lake-P boot settings. Build it separately from the top-level CMake targets. Keep the 15.1 overlay below separate.
+[DRM-NATIVE r035 for FreeBSD 15.2 amd64](drivers/i915/README.md) includes the matching kernel changes and seven graphics and compatibility modules. Keep the 15.1 overlay separate.
 
 Build native Mesa 26.2.2 with Intel Iris and ANV fixes. Stud can also opt into a GLSL 1.50 compatibility setting that compiled all 272 captured vertex shaders. [Source findings and FreeBSD build instructions](docs/ALDER-LAKE-MESA.md)
 

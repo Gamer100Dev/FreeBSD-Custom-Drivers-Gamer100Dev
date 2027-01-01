@@ -26,6 +26,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 
+#include <drm/drm_parent.h>
 #include <drm/drm_atomic_state_helper.h>
 #include <drm/drm_bridge.h>
 #include <drm/drm_debugfs.h>
@@ -232,7 +233,7 @@ static void drm_bridge_remove_void(void *bridge)
 int devm_drm_bridge_add(struct device *dev, struct drm_bridge *bridge)
 {
 	drm_bridge_add(bridge);
-	return devm_add_action_or_reset(dev, drm_bridge_remove_void, bridge);
+	return drm_parent_rollback(dev, drm_bridge_remove_void, bridge);
 }
 EXPORT_SYMBOL(devm_drm_bridge_add);
 

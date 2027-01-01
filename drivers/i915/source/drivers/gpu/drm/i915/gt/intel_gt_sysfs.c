@@ -10,6 +10,7 @@
 #include <linux/sysfs.h>
 
 #include "i915_drv.h"
+#include "i915_controls.h"
 #include "i915_sysfs.h"
 #include "intel_gt.h"
 #include "intel_gt_print.h"
@@ -61,23 +62,6 @@ static ssize_t id_show(struct kobject *kobj,
 }
 static struct kobj_attribute attr_id = __ATTR_RO(id);
 
-static struct attribute *id_attrs[] = {
-	&attr_id.attr,
-	NULL,
-};
-ATTRIBUTE_GROUPS(id);
-
-/* A kobject needs a release() method even if it does nothing */
-static void kobj_gt_release(struct kobject *kobj)
-{
-}
-
-static const struct kobj_type kobj_gt_type = {
-	.release = kobj_gt_release,
-	.sysfs_ops = &kobj_sysfs_ops,
-	.default_groups = id_groups,
-};
-
 void intel_gt_sysfs_register(struct intel_gt *gt)
 {
 	/*
@@ -91,26 +75,26 @@ void intel_gt_sysfs_register(struct intel_gt *gt)
 	if (gt_is_root(gt))
 		intel_gt_sysfs_pm_init(gt, gt_get_parent_obj(gt));
 
-	/* init and xfer ownership to sysfs tree */
-	if (kobject_init_and_add(&gt->sysfs_gt, &kobj_gt_type,
-				 gt->i915->sysfs_gt, "gt%d", gt->info.id))
-		goto exit_fail;
+	char name[24];
 
-	gt->sysfs_defaults = kobject_create_and_add(".defaults", &gt->sysfs_gt);
+	snprintf(name, sizeof(name), "gt%u", (unsigned)gt->info.id);
+	if (i915_control_attach(&gt->sysfs_gt, gt->i915->sysfs_gt, name))
+		goto fail;
+	if (i915_control_attr(&gt->sysfs_gt, &attr_id.attr))
+		goto fail;
+	gt->sysfs_defaults = i915_control_dir(&gt->sysfs_gt, ".defaults");
 	if (!gt->sysfs_defaults)
-		goto exit_fail;
-
+		goto fail;
 	intel_gt_sysfs_pm_init(gt, &gt->sysfs_gt);
-
 	return;
-
-exit_fail:
-	kobject_put(&gt->sysfs_gt);
+fail:
+	i915_control_detach(&gt->sysfs_gt);
 	gt_warn(gt, "failed to initialize sysfs root\n");
 }
 
 void intel_gt_sysfs_unregister(struct intel_gt *gt)
 {
-	kobject_put(gt->sysfs_defaults);
-	kobject_put(&gt->sysfs_gt);
+	i915_control_free(gt->sysfs_defaults);
+	gt->sysfs_defaults = NULL;
+	i915_control_detach(&gt->sysfs_gt);
 }

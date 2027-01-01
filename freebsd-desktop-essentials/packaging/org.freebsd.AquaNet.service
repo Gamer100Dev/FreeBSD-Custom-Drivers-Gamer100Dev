@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freebsd.AquaNet
+Exec=/usr/sbin/service aquanetd start
+User=root

@@ -108,9 +108,9 @@ EXPORT_SYMBOL(drm_crtc_commit_wait);
  */
 void drm_atomic_state_default_release(struct drm_atomic_state *state)
 {
-	kfree(state->connectors);
-	kfree(state->crtcs);
-	kfree(state->planes);
+	free(state->connectors, M_DRMPRIV);
+	/* The fixed plane vector is the tail of the CRTC allocation. */
+	free(state->crtcs, M_DRMPRIV);
 	free(state->private_objs, M_DRMPRIV);
 }
 EXPORT_SYMBOL(drm_atomic_state_default_release);
@@ -134,14 +134,21 @@ drm_atomic_state_init(struct drm_device *dev, struct drm_atomic_state *state)
 	 */
 	state->allow_modeset = true;
 
-	state->crtcs = kcalloc(dev->mode_config.num_crtc,
-			       sizeof(*state->crtcs), GFP_KERNEL);
+	/* Fixed-size vectors share the atomic state's lifetime. Keep the
+	 * hotplug-dependent connector array independently resizable. */
+	size_t crtcs, planes, bytes;
+	_Static_assert(sizeof(*state->crtcs) % _Alignof(struct __drm_planes_state)
+	    == 0, "atomic plane alignment");
+	if (__builtin_mul_overflow((size_t)dev->mode_config.num_crtc,
+	    sizeof(*state->crtcs), &crtcs) ||
+	    __builtin_mul_overflow((size_t)dev->mode_config.num_total_plane,
+	    sizeof(*state->planes), &planes) ||
+	    __builtin_add_overflow(crtcs, planes, &bytes))
+		goto fail;
+	state->crtcs = malloc(MAX(bytes, (size_t)1), M_DRMPRIV, M_WAITOK | M_ZERO);
 	if (!state->crtcs)
 		goto fail;
-	state->planes = kcalloc(dev->mode_config.num_total_plane,
-				sizeof(*state->planes), GFP_KERNEL);
-	if (!state->planes)
-		goto fail;
+	state->planes = (void *)((char *)state->crtcs + crtcs);
 
 	/*
 	 * Because drm_atomic_state can be committed asynchronously we need our
@@ -1085,8 +1092,12 @@ drm_atomic_get_connector_state(struct drm_atomic_state *state,
 		struct __drm_connnectors_state *c;
 		int alloc = max(index + 1, config->num_connector);
 
-		c = krealloc_array(state->connectors, alloc,
-				   sizeof(*state->connectors), GFP_KERNEL);
+		size_t bytes;
+
+		if (alloc <= 0 || __builtin_mul_overflow((size_t)alloc,
+		    sizeof(*state->connectors), &bytes))
+			return ERR_PTR(-ENOMEM);
+		c = realloc(state->connectors, bytes, M_DRMPRIV, M_WAITOK);
 		if (!c)
 			return ERR_PTR(-ENOMEM);
 

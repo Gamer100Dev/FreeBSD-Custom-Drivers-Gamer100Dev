@@ -315,7 +315,8 @@ static int hsw_ips_debugfs_false_color_set(void *data, u64 val)
 	return ret;
 }
 
-DEFINE_DEBUGFS_ATTRIBUTE(hsw_ips_debugfs_false_color_fops,
+#include <drm/drm_native_scalar.h>
+DRM_SCALAR_ATTRIBUTE(hsw_ips_debugfs_false_color_fops,
 			 hsw_ips_debugfs_false_color_get,
 			 hsw_ips_debugfs_false_color_set,
 			 "%llu\n");

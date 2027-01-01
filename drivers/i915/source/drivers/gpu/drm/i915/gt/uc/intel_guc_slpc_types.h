@@ -51,7 +51,7 @@ struct intel_guc_slpc {
 #ifdef __FreeBSD__
 	struct task boost_work;
 	struct mtx boost_gate;
-	struct callout pulse_end;
+	struct callout pulse_end, boost_retry;
 	sbintime_t last_render, pulse_start;
 	u32 pulse_posts, pulse_late, floor_restores;
 	bool pulse_pending;

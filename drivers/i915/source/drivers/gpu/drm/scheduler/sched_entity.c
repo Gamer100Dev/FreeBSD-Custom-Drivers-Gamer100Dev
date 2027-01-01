@@ -72,7 +72,11 @@ int drm_sched_entity_init(struct drm_sched_entity *entity,
 	entity->guilty = guilty;
 	entity->num_sched_list = num_sched_list;
 	entity->priority = priority;
+#ifdef __FreeBSD__
+	entity->last_user = (uintptr_t)curproc;
+#else
 	entity->last_user = current->group_leader;
+#endif
 	/*
 	 * It's perfectly valid to initialize an entity without having a valid
 	 * scheduler attached. It's just not valid to use the scheduler before it
@@ -308,7 +312,9 @@ static void drm_sched_entity_kill(struct drm_sched_entity *entity)
 long drm_sched_entity_flush(struct drm_sched_entity *entity, long timeout)
 {
 	struct drm_gpu_scheduler *sched;
+#ifdef __linux__
 	struct task_struct *last_user;
+#endif
 	long ret = timeout;
 
 	if (!entity->rq)
@@ -345,12 +351,16 @@ long drm_sched_entity_flush(struct drm_sched_entity *entity, long timeout)
 	}
 
 	/* For killed process disable any more IBs enqueue right now */
+#ifdef __FreeBSD__
+	/* The compatibility group_leader points at the submitting thread.
+	 * A different thread of the same dying process can own the close.
+	 * Clear only our own marker, never a concurrent submitter's. */
+	if (atomic_cmpset_ptr(&entity->last_user, (uintptr_t)curproc, 0) &&
+	    drm_thread_exiting(true))
+#else
 	last_user = cmpxchg(&entity->last_user, current->group_leader, NULL);
 	if (last_user == current->group_leader &&
-#ifdef __linux__
 	    (current->flags & PF_EXITING) && (current->exit_code == SIGKILL))
-#elif defined(__FreeBSD__)
-	    drm_thread_exiting(true))
 #endif
 		drm_sched_entity_kill(entity);
 
@@ -623,7 +633,11 @@ void drm_sched_entity_push_job(struct drm_sched_job *sched_job)
 
 	trace_drm_sched_job(sched_job, entity);
 	atomic_inc(entity->rq->sched->score);
+#ifdef __FreeBSD__
+	atomic_store_rel_ptr(&entity->last_user, (uintptr_t)curproc);
+#else
 	WRITE_ONCE(entity->last_user, current->group_leader);
+#endif
 
 	/*
 	 * After the sched_job is pushed into the entity queue, it may be

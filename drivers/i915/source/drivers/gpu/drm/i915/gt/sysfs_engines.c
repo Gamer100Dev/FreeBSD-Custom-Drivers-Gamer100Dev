@@ -7,6 +7,7 @@
 #include <linux/sysfs.h>
 
 #include "i915_drv.h"
+#include "i915_controls.h"
 #include "intel_engine.h"
 #include "intel_engine_heartbeat.h"
 #include "sysfs_engines.h"
@@ -417,30 +418,26 @@ heartbeat_default(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 static const struct kobj_attribute heartbeat_interval_def =
 __ATTR(heartbeat_interval_ms, 0444, heartbeat_default, NULL);
 
-static void kobj_engine_release(struct kobject *kobj)
+static void engine_drop(struct kobj_engine *ke)
 {
-	kfree(kobj);
+	i915_control_detach(&ke->base);
+	if (!ke->base.oidp)
+		free(ke, M_DEVBUF);
 }
-
-static const struct kobj_type kobj_engine_type = {
-	.release = kobj_engine_release,
-	.sysfs_ops = &kobj_sysfs_ops
-};
 
 static struct kobject *
 kobj_engine(struct kobject *dir, struct intel_engine_cs *engine)
 {
 	struct kobj_engine *ke;
 
-	ke = kzalloc(sizeof(*ke), GFP_KERNEL);
+	ke = malloc(sizeof(*ke), M_DEVBUF, M_WAITOK | M_ZERO);
 	if (!ke)
 		return NULL;
 
-	kobject_init(&ke->base, &kobj_engine_type);
 	ke->engine = engine;
 
-	if (kobject_add(&ke->base, dir, "%s", engine->name)) {
-		kobject_put(&ke->base);
+	if (i915_control_attach(&ke->base, dir, engine->name)) {
+		engine_drop(ke);
 		return NULL;
 	}
 
@@ -460,31 +457,30 @@ static void add_defaults(struct kobj_engine *parent)
 	};
 	struct kobj_engine *ke;
 
-	ke = kzalloc(sizeof(*ke), GFP_KERNEL);
+	ke = malloc(sizeof(*ke), M_DEVBUF, M_WAITOK | M_ZERO);
 	if (!ke)
 		return;
 
-	kobject_init(&ke->base, &kobj_engine_type);
 	ke->engine = parent->engine;
 
-	if (kobject_add(&ke->base, &parent->base, "%s", ".defaults")) {
-		kobject_put(&ke->base);
+	if (i915_control_attach(&ke->base, &parent->base, ".defaults")) {
+		engine_drop(ke);
 		return;
 	}
-#ifdef __FreeBSD__
-	list_add_tail(&ke->link, &ke->engine->i915->sysfs_engine_kobjs);
-#endif
-
-	if (sysfs_create_files(&ke->base, files))
-		return;
+	if (i915_control_attrs(&ke->base, files))
+		goto failed;
 
 	if (intel_engine_has_timeslices(ke->engine) &&
-	    sysfs_create_file(&ke->base, &timeslice_duration_def.attr))
-		return;
+	    i915_control_attr(&ke->base, &timeslice_duration_def.attr))
+		goto failed;
 
 	if (intel_engine_has_preempt_reset(ke->engine) &&
-	    sysfs_create_file(&ke->base, &preempt_timeout_def.attr))
-		return;
+	    i915_control_attr(&ke->base, &preempt_timeout_def.attr))
+		goto failed;
+	list_add_tail(&ke->link, &ke->engine->i915->sysfs_engine_kobjs);
+	return;
+failed:
+	engine_drop(ke);
 }
 
 void intel_engines_add_sysfs(struct drm_i915_private *i915)
@@ -508,7 +504,7 @@ void intel_engines_add_sysfs(struct drm_i915_private *i915)
 	struct intel_engine_cs *engine;
 	struct kobject *dir;
 
-	dir = kobject_create_and_add("engine", &kdev->kobj);
+	dir = i915_control_dir(&kdev->kobj, "engine");
 	if (!dir)
 		return;
 #ifdef __FreeBSD__
@@ -527,16 +523,16 @@ void intel_engines_add_sysfs(struct drm_i915_private *i915)
 		    &i915->sysfs_engine_kobjs);
 #endif
 
-		if (sysfs_create_files(kobj, files))
+		if (i915_control_attrs(kobj, files))
 			goto err_object;
 
 		if (intel_engine_has_timeslices(engine) &&
-		    sysfs_create_file(kobj, &timeslice_duration_attr.attr))
-			goto err_engine;
+		    i915_control_attr(kobj, &timeslice_duration_attr.attr))
+			goto err_object;
 
 		if (intel_engine_has_preempt_reset(engine) &&
-		    sysfs_create_file(kobj, &preempt_timeout_attr.attr))
-			goto err_engine;
+		    i915_control_attr(kobj, &preempt_timeout_attr.attr))
+			goto err_object;
 
 		add_defaults(container_of(kobj, struct kobj_engine, base));
 
@@ -545,7 +541,7 @@ err_object:
 #ifdef __FreeBSD__
 			list_del(&container_of(kobj, struct kobj_engine, base)->link);
 #endif
-			kobject_put(kobj);
+			engine_drop(container_of(kobj, struct kobj_engine, base));
 err_engine:
 			dev_warn(kdev, "Failed to add sysfs engine '%s'\n",
 				 engine->name);
@@ -569,9 +565,9 @@ void intel_engines_remove_sysfs(struct drm_i915_private *i915)
 	list_for_each_entry_safe_reverse(ke, tmp, &i915->sysfs_engine_kobjs,
 	    link) {
 		list_del(&ke->link);
-		kobject_put(&ke->base);
+		engine_drop(ke);
 	}
-	kobject_put(i915->sysfs_engine_dir);
+	i915_control_free(i915->sysfs_engine_dir);
 	i915->sysfs_engine_dir = NULL;
 }
 #endif

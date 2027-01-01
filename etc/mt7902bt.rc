@@ -1,0 +1,15 @@
+# /etc/rc.conf.d/bluetooth - FreeBSD runs this hook before the HCI reset.
+mt7902bt_prepare()
+{
+    case "$1" in
+        ubt[0-9]*) ;;
+        *) return 0 ;;
+    esac
+    # A duplicate start must not reset or dismantle a live HCI stack.
+    if /usr/sbin/ngctl info "$1hci:" >/dev/null 2>&1; then
+        echo "Bluetooth already started on $1" >&2
+        return 1
+    fi
+    /usr/local/libexec/mt7902bt --start "$1"
+}
+start_precmd=mt7902bt_prepare

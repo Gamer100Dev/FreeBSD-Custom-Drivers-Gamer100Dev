@@ -178,7 +178,7 @@ static void ivb_parity_work(struct work_struct *work)
 		container_of(work, typeof(*dev_priv), l3_parity.error_work);
 	struct intel_gt *gt = to_gt(dev_priv);
 	u32 error_status, row, bank, subbank;
-	char *parity_event[6];
+	char *parity_event[6], fields[4][24];
 	u32 misccpctl;
 	u8 slice = 0;
 
@@ -217,10 +217,14 @@ static void ivb_parity_work(struct work_struct *work)
 		intel_uncore_posting_read(&dev_priv->uncore, reg);
 
 		parity_event[0] = I915_L3_PARITY_UEVENT "=1";
-		parity_event[1] = kasprintf(GFP_KERNEL, "ROW=%d", row);
-		parity_event[2] = kasprintf(GFP_KERNEL, "BANK=%d", bank);
-		parity_event[3] = kasprintf(GFP_KERNEL, "SUBBANK=%d", subbank);
-		parity_event[4] = kasprintf(GFP_KERNEL, "SLICE=%d", slice);
+		snprintf(fields[0], sizeof(fields[0]), "ROW=%u", row);
+		parity_event[1] = fields[0];
+		snprintf(fields[1], sizeof(fields[1]), "BANK=%u", bank);
+		parity_event[2] = fields[1];
+		snprintf(fields[2], sizeof(fields[2]), "SUBBANK=%u", subbank);
+		parity_event[3] = fields[2];
+		snprintf(fields[3], sizeof(fields[3]), "SLICE=%u", slice);
+		parity_event[4] = fields[3];
 		parity_event[5] = NULL;
 
 		kobject_uevent_env(&dev_priv->drm.primary->kdev->kobj,
@@ -230,10 +234,6 @@ static void ivb_parity_work(struct work_struct *work)
 			"Parity error: Slice = %d, Row = %d, Bank = %d, Sub bank = %d.\n",
 			slice, row, bank, subbank);
 
-		kfree(parity_event[4]);
-		kfree(parity_event[3]);
-		kfree(parity_event[2]);
-		kfree(parity_event[1]);
 	}
 
 	intel_uncore_write(&dev_priv->uncore, GEN7_MISCCPCTL, misccpctl);
@@ -1409,9 +1409,7 @@ i915_ithread(void *arg)
 {
 	struct i915_irq_binding *binding = arg;
 
-	/* The common handler still uses per-thread compatibility state. */
-	if (linux_set_current_flags(curthread, M_NOWAIT) != 0)
-		return;
+	/* No per-thread allocation may gate acknowledgement of a live IRQ. */
 	binding->handler(binding->vector, binding->i915);
 }
 

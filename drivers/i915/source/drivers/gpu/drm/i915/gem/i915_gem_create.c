@@ -22,6 +22,7 @@
 MALLOC_DECLARE(M_I915VM);
 #endif
 extern int i915_async_reap;
+extern int i915_stream_reap;
 
 /*
  * Empty-to-nonempty publication already schedules free_work. Do not steal a
@@ -34,8 +35,14 @@ gem_worker_reap(struct drm_i915_private *i915, u64 size)
 	int i;
 
 	if (READ_ONCE(i915_async_reap) != 1 || !IS_ALDERLAKE_P(i915) ||
-	    size > SZ_16M || (unsigned)atomic_read(&i915->mm.free_count) >= 1024 ||
+	    size > SZ_32M || (unsigned)atomic_read(&i915->mm.free_count) >= 1024 ||
 	    (u64)atomic64_read(&i915->mm.queued_free_bytes) >= SZ_64M)
+		return false;
+	/* A large upload should not synchronously drain an unrelated batch
+	 * of small handles. Count the new allocation against the budget.
+	 * The old pressure, retry and teardown paths still own reclamation. */
+	if (size > SZ_16M && (READ_ONCE(i915_stream_reap) != 1 ||
+	    (u64)atomic64_read(&i915->mm.queued_free_bytes) > SZ_64M - size))
 		return false;
 	for (i = 0; i < vm_ndomains; i++) {
 		struct vm_domain *vmd = VM_DOMAIN(i);

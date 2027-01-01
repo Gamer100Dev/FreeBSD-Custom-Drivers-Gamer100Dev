@@ -5,6 +5,7 @@
  */
 
 #include <linux/wait_bit.h>
+#include <drm/drm_call.h>
 #include <sys/param.h>
 #include <sys/proc.h>
 #include <sys/sleepqueue.h>
@@ -132,7 +133,7 @@ int intel_wakeref_wait_for_idle(struct intel_wakeref *wf)
 	while (intel_wakeref_is_active(wf)) {
 		if (err) {
 			sleepq_release(&wf->wakeref);
-			linux_schedule_save_interrupt_value(current, -err);
+			drm_call_interrupted(err);
 			return -ERESTARTSYS;
 		}
 		sleepq_add(&wf->wakeref, NULL, "i915idle",

@@ -1,55 +1,39 @@
-# Intel i915 — DRM-NATIVE r023
+# Intel i915 DRM-NATIVE r035
 
-Experimental FreeBSD 15.2-RELEASE amd64 graphics stack, version `6.12.110_3+fb-native.r023`. The reference machine uses an Intel Core i3-1215U with Alder Lake-P graphics (8086:46b3, revision 0x0c) and a 1920×1080 display. The owner reported 60 FPS in Roblox with ACPI and precise scanout timing enabled. No controlled gaming comparison isolates the effect of those settings.
+Experimental FreeBSD 15.2-RELEASE amd64 build for Intel Alder Lake-P graphics (reference device 8086:46b3). The FreeBSD-only build uses FreeBSD LinuxKPI and Linux-derived code from [drm-kmod](https://github.com/freebsd/drm-kmod/tree/eac2cf46614e915c6dfed9d0c26dc0c10800772d). Preserve the individual licenses and notices.
 
-## Contents and provenance
+## Fresh installation
 
-- [source](source) contains the four-module build snapshot derived from [FreeBSD drm-kmod](https://github.com/freebsd/drm-kmod/tree/eac2cf46614e915c6dfed9d0c26dc0c10800772d), including Linux-derived graphics code and FreeBSD adaptations. Preserve each file's license and copyright notices. The repository's root license does not supersede them.
-- [freebsd-15.2.patch](freebsd-15.2.patch) is cumulative against FreeBSD src commit `188a89823921121b43c933fdee8060a1775d8dab`. It includes changes to LinuxKPI, locking and backlight support. Do not layer it on top of the older 15.1 overlay.
-- [SHA256.sources](SHA256.sources) covers the 1,075 snapshot files. [SHA256.reference](SHA256.reference) identifies the tested binaries. Local paths, build dates and compiler versions can change binary hashes.
-- The stack still requires FreeBSD LinuxKPI and LinuxKPI Video. The reference build imported 84 distinct symbols from those providers. Retain the matching kernel modules.
-
-## Build on FreeBSD
-
-Start with a separate clean FreeBSD source checkout at the pinned revision. Run these commands from this directory. The kernel build needs the matching FreeBSD build environment and sufficient object storage.
+Keep a working stock kernel, a backup and local console access. Review the pinned source revision for security updates before deploying. Allow space for a full FreeBSD source tree, toolchain, kernel objects and staging. Start as an ordinary user with Git and sudo or doas. Use a trusted checkout in a private directory.
 
 ```sh
-src=/path/to/freebsd-src
-git -C "$src" rev-parse HEAD
-git -C "$src" apply --check "$PWD/freebsd-15.2.patch"
-git -C "$src" apply "$PWD/freebsd-15.2.patch"
-make -C "$src" -j4 buildkernel KERNCONF=GENERIC
-SYSDIR="$src/sys" JOBS=4 sh build.sh
+git clone https://github.com/Gamer100Dev/FreeBSD-Custom-Drivers-Gamer100Dev.git
+cd FreeBSD-Custom-Drivers-Gamer100Dev
+JOBS=4 sh tools/freebsd-stack.sh all
 ```
 
-The script verifies the source manifest and builds without installing. It prints paths and checksums for dmabuf.ko, ttm.ko, drm.ko and i915kms.ko. Use the same patched source and toolchain for kernel and modules. Keep a working recovery kernel. Stage GENERIC and its modules in a fresh isolated directory, add all four matching graphics modules and firmware, then regenerate linker hints with `kldxref`. Avoid mixing stock and custom modules. Never replace a running driver in place.
-
-The reference uses firmware from the FreeBSD gpu-firmware-intel-kmod-alderlake and gpu-firmware-intel-kmod-tigerlake packages. Required images for this GPU are i915/adlp_guc_70.bin, i915/tgl_huc.bin and i915/adlp_dmc.bin. See [firmware sources and license](https://github.com/freebsd/drm-kmod-firmware/tree/2c12915d69954673c782a9a55c6ec39c19cfea93). Firmware and prebuilt kernels are excluded.
-
-## Reference configuration
-
-Use these settings only for a one-time test after verifying a separate installation. The timecounter selection affects the whole system. Check that ACPI is supported with positive quality first. Leave any existing nextboot selection intact.
+The script installs build and runtime dependencies with pkg. To review the output before system installation, run the phases separately from the repository root.
 
 ```sh
-sysctl kern.timecounter.choice kern.timecounter.tc.ACPI.quality
-sudo nextboot -k kernel.drmnative-r023 \
-  -e hw.i915kms.enable_guc=3 \
-  -e hw.dri.i915_guc_irq_tq=1 \
-  -e kern.timecounter.hardware=ACPI \
-  -e hw.dri.i915_precise_vblank=1
+sh tools/freebsd-stack.sh deps
+sh tools/freebsd-stack.sh prepare
+sh tools/freebsd-stack.sh build
+sh tools/freebsd-stack.sh check
+sudo sh tools/freebsd-stack.sh install
 ```
 
-After a manual reboot, check the loaded kernel, module paths, firmware and controls.
+Preparation fetches FreeBSD commit 188a89823921121b43c933fdee8060a1775d8dab into .stack-build/src. It verifies SHA256.sources, applies freebsd-15.2.patch and installs the r035 provider and memory reclamation sources. Use a fresh absolute WORKDIR for another build and pass it to every phase. SHA256.reference records the original machine's binaries. Local toolchains and build paths can change the hashes.
 
-```sh
-sysctl kern.bootfile kern.timecounter.hardware hw.dri.i915_precise_vblank
-sysctl hw.dri.i915_custom_build hw.dri.i915_firmware
-sysctl hw.dri.drm_vblank_broadcast hw.dri.drm_syncobj_absolute
-kldstat -v
-```
+The installer stages GENERIC, dmabuf, ttm, drm, i915kms, linuxkpi, linuxkpi_video, lindebugfs, Intel firmware and if_mt7902_native in /boot/kernel.drmnative-r035. It installs MediaTek firmware, mt7902bt, a disabled Wi-Fi startup script and two local packages. Existing r035 directories or suite packages block installation. Installation spans multiple filesystems and can partially complete on error.
 
-The reference machine used GuC submission, SLPC and authenticated HuC. A one-time boot leaves the previous default available for recovery. If startup fails, select your known working kernel in the FreeBSD loader.
+## Trial boot and activation
 
-## Validation scope
+Review loader settings for explicit paths to other DRM modules. Avoid mixing builds. From a local console schedule a single trial boot with `sudo nextboot -k kernel.drmnative-r035`. Reboot manually when ready. Check `sysctl kern.bootfile` before loading anything. If i915kms is absent from `kldstat`, run `sudo kldload i915kms`. Check dmesg for firmware errors before starting Plasma.
 
-On the original HPET boot with precise scanout disabled, all 144 concurrent vblank replies hit their requested sequences. The prior build hit 17 of 144. Median expired binary syncobj wait fell from 1.79 ms to 0.045 ms. Concurrent waits, invalid input handling, PRIME sharing, GEM mapping lifetimes, context cleanup and sync descriptors passed the hardware suite. Those tests do not establish game performance. Suspend, power-off and other GPU models require separate validation.
+- Follow [Desktop Essentials](../../freebsd-desktop-essentials/README.md) to enable D-Bus, check for competing power managers, and start fbsdprofiles and aquanetd. Run `fbsd-powerctl doctor` as the Plasma user.
+- On MT7902 machines follow [Wi-Fi setup](../../docs/NATIVE-MT7902-AUTOSTART.md) using the already installed module and rc script. Enable mt7902_native explicitly. Configure WPA locally before switching connections.
+- Follow [Bluetooth setup](../../docs/mt7902-bluetooth.md) after verifying the USB device. AquaBlue provides classic Bluetooth discovery only. Pairing is separate.
+
+## Recovery
+
+Cancel a pending trial with `sudo nextboot -D`. Select the stock kernel in the loader if necessary. Restore previous rc.conf and loader settings and follow the suite uninstall instructions. Remove the added helper, startup script and optional Bluetooth hook only if installed by this procedure. Keep shared firmware. After confirming the stock kernel with `sysctl kern.bootfile`, the separate r035 boot directory can be archived or removed.

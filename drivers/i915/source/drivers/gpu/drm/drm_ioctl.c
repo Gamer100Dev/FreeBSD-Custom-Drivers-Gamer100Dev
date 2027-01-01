@@ -33,6 +33,7 @@
 #include <linux/pci.h>
 #include <linux/uaccess.h>
 
+#include <drm/drm_caller.h>
 #include <drm/drm_auth.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_drv.h>
@@ -205,7 +206,7 @@ int drm_getclient(struct drm_device *dev, void *data,
 		client->pid = task_pid_vnr(current);
 		client->uid = overflowuid;
 #elif defined(__FreeBSD__)
-		client->pid = current->task_thread->td_proc->p_pid;
+		client->pid = curproc->p_pid;
 		client->uid = 0;
 #endif
 		client->magic = 0;
@@ -349,7 +350,7 @@ drm_setclientcap(struct drm_device *dev, void *data, struct drm_file *file_priv)
 		if (!drm_core_check_feature(dev, DRIVER_ATOMIC))
 			return -EOPNOTSUPP;
 		/* The modesetting DDX has a totally broken idea of atomic. */
-		if (current->comm[0] == 'X' && req->value == 1) {
+		if (DRM_CALLER_NAME[0] == 'X' && req->value == 1) {
 			pr_info("broken atomic modeset userspace detected, disabling atomic\n");
 			return -EOPNOTSUPP;
 		}
@@ -827,7 +828,7 @@ long drm_ioctl(struct file *filp,
 	ksize = max(max(in_size, out_size), drv_size);
 
 	drm_dbg_core(dev, "comm=\"%s\" pid=%d, dev=0x%lx, auth=%d, %s\n",
-		     current->comm, task_pid_nr(current),
+		     DRM_CALLER_NAME, DRM_CALLER_TID,
 		     (long)old_encode_dev(file_priv->minor->kdev->devt),
 		     file_priv->authenticated, ioctl->name);
 
@@ -866,7 +867,7 @@ long drm_ioctl(struct file *filp,
 	if (!ioctl)
 		drm_dbg_core(dev,
 			     "invalid ioctl: comm=\"%s\", pid=%d, dev=0x%lx, auth=%d, cmd=0x%02x, nr=0x%02x\n",
-			     current->comm, task_pid_nr(current),
+			     DRM_CALLER_NAME, DRM_CALLER_TID,
 			     (long)old_encode_dev(file_priv->minor->kdev->devt),
 			     file_priv->authenticated, cmd, nr);
 
@@ -874,7 +875,7 @@ long drm_ioctl(struct file *filp,
 		kfree(kdata);
 	if (retcode)
 		drm_dbg_core(dev, "comm=\"%s\", pid=%d, ret=%d\n",
-			     current->comm, task_pid_nr(current), retcode);
+			     DRM_CALLER_NAME, DRM_CALLER_TID, retcode);
 	return retcode;
 }
 EXPORT_SYMBOL(drm_ioctl);
@@ -904,3 +905,27 @@ bool drm_ioctl_flags(unsigned int nr, unsigned int *flags)
 	return true;
 }
 EXPORT_SYMBOL(drm_ioctl_flags);
+
+#ifdef DRM_NATIVE_FREEBSD
+#include <drm/drm_call.h>
+/* Offsets are scoped to this thread's synchronous ioctl. Never allocate
+ * a task for invalid pointers or retain the buffer after dispatch. */
+int
+drm_ioctl_window_copy(size_t offset, void *buf, size_t len, int output)
+{
+	struct drm_call *task = drm_call_state(false);
+	char *base;
+
+	if (task == NULL || (base = task->data) == NULL ||
+	    task->length > IOCPARM_MAX ||
+	    offset > task->length || len > task->length - offset)
+		return -EFAULT;
+	if (len != 0) {
+		if (output)
+			memcpy(base + offset, buf, len);
+		else
+			memcpy(buf, base + offset, len);
+	}
+	return 0;
+}
+#endif

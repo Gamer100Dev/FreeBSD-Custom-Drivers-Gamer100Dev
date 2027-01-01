@@ -315,7 +315,11 @@ struct intel_display {
 
 	struct {
 		bool any_task_allowed;
+#ifdef __FreeBSD__
+		struct thread *allowed_task;
+#else
 		struct task_struct *allowed_task;
+#endif
 	} access;
 
 	struct {

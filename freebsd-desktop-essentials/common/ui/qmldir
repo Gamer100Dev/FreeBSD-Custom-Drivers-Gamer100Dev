@@ -1,0 +1,3 @@
+module org.freebsd.essentials
+DetailPage 1.0 DetailPage.qml
+BluetoothPanel 1.0 BluetoothPanel.qml

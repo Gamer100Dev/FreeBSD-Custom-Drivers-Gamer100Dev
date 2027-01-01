@@ -525,12 +525,9 @@ void i915_gem_flush_free_objects(struct drm_i915_private *i915)
 static void i915_gem_free_task(void *arg, int pending)
 {
 	struct drm_i915_private *i915 = arg;
-	struct task_struct *self = current;
-	struct work_struct *saved = self->work;
-
-	self->work = &i915->mm.free_work;
+	struct work_struct *saved = drm_job_swap(&i915->mm.free_work);
 	i915_gem_flush_free_objects(i915);
-	self->work = saved;
+	drm_job_swap(saved);
 }
 #else
 static void __i915_gem_free_work(struct work_struct *work)

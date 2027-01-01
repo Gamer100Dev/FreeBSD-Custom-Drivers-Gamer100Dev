@@ -5,6 +5,7 @@
  */
 
 #include <linux/debugobjects.h>
+#include <drm/drm_call.h>
 #include <sys/param.h>
 #include <sys/proc.h>
 #include <sys/sleepqueue.h>
@@ -36,13 +37,6 @@ static struct taskqueue *
 active_queue(const struct i915_active *ref)
 {
 	return retire_queue[((uintptr_t)ref >> 8) & 1];
-}
-
-static void
-active_thread_init(void *arg)
-{
-	/* Until file teardown is native, prime current before any spin locks. */
-	(void)current;
 }
 
 struct active_node {
@@ -659,7 +653,7 @@ int __i915_active_wait(struct i915_active *ref, int state)
 		while (!i915_active_is_idle(ref)) {
 			if (err) {
 				sleepq_release(ref);
-				linux_schedule_save_interrupt_value(current, -err);
+				drm_call_interrupted(err);
 				return -EINTR;
 			}
 			sleepq_add(ref, NULL, "i915act",
@@ -1263,8 +1257,6 @@ int __init i915_active_module_init(void)
 		*q = taskqueue_create_fast("i915active", M_WAITOK,
 		    taskqueue_thread_enqueue, q);
 		if (*q) {
-			taskqueue_set_callback(*q, TASKQUEUE_CALLBACK_TYPE_INIT,
-			    active_thread_init, NULL);
 			error = taskqueue_start_threads(q, 1, PWAIT, "i915active%u", i);
 		}
 		if (error) {

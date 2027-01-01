@@ -32,6 +32,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 
+#include <drm/drm_parent.h>
 #include <drm/display/drm_dsc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_print.h>
@@ -284,7 +285,7 @@ devm_mipi_dsi_device_register_full(struct device *dev,
 	if (IS_ERR(dsi))
 		return dsi;
 
-	ret = devm_add_action_or_reset(dev,
+	ret = drm_parent_rollback(dev,
 				       devm_mipi_dsi_device_unregister,
 				       dsi);
 	if (ret)
@@ -435,7 +436,7 @@ int devm_mipi_dsi_attach(struct device *dev,
 	if (ret)
 		return ret;
 
-	ret = devm_add_action_or_reset(dev, devm_mipi_dsi_detach, dsi);
+	ret = drm_parent_rollback(dev, devm_mipi_dsi_detach, dsi);
 	if (ret)
 		return ret;
 

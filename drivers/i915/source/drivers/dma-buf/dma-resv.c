@@ -33,6 +33,7 @@
  * Authors: Thomas Hellstrom <thellstrom-at-vmware-dot-com>
  */
 
+#include <drm/drm_heap.h>
 #include "dma-buf-private.h"
 #include <linux/dma-resv.h>
 #include <linux/dma-fence-array.h>
@@ -106,7 +107,7 @@ static struct dma_resv_list *dma_resv_list_alloc(unsigned int max_fences)
 		return NULL;
 	size = malloc_size(sizeof(*list) + max_fences * sizeof(*list->table));
 	/* Lists remain subject to the shared kfree_rcu lifetime. */
-	list = malloc(size, M_KMALLOC, M_WAITOK);
+	list = malloc(size, M_DRMHEAP, M_WAITOK);
 	if (!list)
 		return NULL;
 
@@ -596,14 +597,14 @@ static int dma_resv_collect(struct dma_resv *obj, enum dma_resv_usage usage,
 			    count > SIZE_MAX / sizeof(**fences))
 				goto overflow;
 			new_fences = mallocarray(count, sizeof(**fences),
-			    M_KMALLOC, M_WAITOK);
+			    M_DRMHEAP, M_WAITOK);
 			if (!new_fences)
 				goto overflow;
 			if (*num_fences)
 				memcpy(new_fences, *fences,
 				    *num_fences * sizeof(**fences));
 			if (*fences != local)
-				free(*fences, M_KMALLOC);
+				free(*fences, M_DRMHEAP);
 			*fences = new_fences;
 			capacity = count;
 		}
@@ -618,7 +619,7 @@ static int dma_resv_collect(struct dma_resv *obj, enum dma_resv_usage usage,
 	while (*num_fences)
 		dma_fence_put((*fences)[--(*num_fences)]);
 	if (*fences != local)
-		free(*fences, M_KMALLOC);
+		free(*fences, M_DRMHEAP);
 	*fences = local;
 	dma_resv_iter_end(&cursor);
 	return 0;
@@ -626,7 +627,7 @@ overflow:
 	while (*num_fences)
 		dma_fence_put((*fences)[--(*num_fences)]);
 	if (*fences != local)
-		free(*fences, M_KMALLOC);
+		free(*fences, M_DRMHEAP);
 	*fences = NULL;
 	dma_resv_iter_end(&cursor);
 	return -ENOMEM;
@@ -681,7 +682,7 @@ int dma_resv_get_singleton(struct dma_resv *obj, enum dma_resv_usage usage,
 	if (count <= 1) {
 		*fence = count ? fences[0] : NULL;
 		if (fences != local)
-			free(fences, M_KMALLOC);
+			free(fences, M_DRMHEAP);
 		return 0;
 	}
 
@@ -695,7 +696,7 @@ int dma_resv_get_singleton(struct dma_resv *obj, enum dma_resv_usage usage,
 		while (count--)
 			dma_fence_put(fences[count]);
 		if (fences != local)
-			free(fences, M_KMALLOC);
+			free(fences, M_DRMHEAP);
 		return -ENOMEM;
 	}
 

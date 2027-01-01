@@ -1,0 +1,4 @@
+<policyconfig><vendor>FreeBSD Desktop Essentials</vendor>
+<action id="org.freebsd.aquanet.scan"><description>Authorize aquanet.scan</description><message>Authorization required for aquanet.scan</message><defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults></action>
+<action id="org.freebsd.aquanet.manage"><description>Authorize aquanet.manage</description><message>Authorization required for aquanet.manage</message><defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin_keep</allow_active></defaults></action>
+</policyconfig>

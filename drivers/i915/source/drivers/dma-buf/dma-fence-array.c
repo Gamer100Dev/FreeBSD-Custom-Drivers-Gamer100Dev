@@ -24,6 +24,7 @@
  *
  */
 
+#include <drm/drm_heap.h>
 #include <sys/param.h>
 #include "dma-buf-private.h"
 
@@ -124,7 +125,7 @@ dma_fence_array_release(struct dma_fence *fence)
 		dma_fence_put(array->fences[i]);
 
 	if (!test_bit(DMA_ARRAY_PACKED_BIT, &array->base.flags))
-		free(array->fences, M_KMALLOC);
+		free(array->fences, M_DRMHEAP);
 	dma_fence_free(fence);
 }
 
@@ -188,13 +189,13 @@ dma_fence_array_alloc(int num_fences)
 	struct dma_fence_array *array;
 
 	/* Both the containing fence (kfree_rcu) and the caller-owned
-	 * vector passed by i915, AMDGPU or dma_resv use M_KMALLOC. */
+	 * vector transferred by native consumers must use M_DRMHEAP. */
 	if (num_fences < 0 ||
 	    (size_t)num_fences > (SIZE_MAX - sizeof(*array)) /
 	    sizeof(array->callbacks[0]))
 		return (NULL);
 	array = malloc(struct_size(array, callbacks, num_fences),
-	    M_KMALLOC, M_WAITOK | M_ZERO);
+	    M_DRMHEAP, M_WAITOK | M_ZERO);
 
 	return (array);
 }
@@ -232,7 +233,7 @@ dma_fence_array_pack(unsigned count, struct dma_fence **fences)
 	if (count < 2 || count > (INT_MAX - sizeof(*array)) / stride)
 		return (NULL);
 	bytes = sizeof(*array) + count * stride;
-	array = malloc(bytes, M_KMALLOC, M_WAITOK | M_ZERO);
+	array = malloc(bytes, M_DRMHEAP, M_WAITOK | M_ZERO);
 	if (array == NULL)
 		return (NULL);
 	vector = (struct dma_fence **)((char *)array + bytes -

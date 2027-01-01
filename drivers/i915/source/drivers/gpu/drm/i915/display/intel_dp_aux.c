@@ -3,6 +3,7 @@
  * Copyright © 2020-2021 Intel Corporation
  */
 
+#include <drm/drm_heap.h>
 #include "i915_drv.h"
 #include "i915_reg.h"
 #include "i915_trace.h"
@@ -817,9 +818,13 @@ void intel_dp_aux_init(struct intel_dp *intel_dp)
 	drm_dp_aux_init(&intel_dp->aux);
 
 	/* Failure to allocate our preferred name is not critical */
-	intel_dp->aux.name = kasprintf(GFP_KERNEL, "AUX %s/%s",
+	char *drm_name = NULL;
+
+	if (asprintf(&drm_name, M_DRMHEAP, "AUX %s/%s",
 				       aux_ch_name(display, buf, sizeof(buf), aux_ch),
-				       encoder->base.name);
+				       encoder->base.name) < 0)
+		drm_name = NULL;
+	intel_dp->aux.name = drm_name;
 
 	intel_dp->aux.transfer = intel_dp_aux_transfer;
 	cpu_latency_qos_add_request(&intel_dp->pm_qos, PM_QOS_DEFAULT_VALUE);

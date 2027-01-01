@@ -25,6 +25,7 @@
  *
  */
 
+#include <drm/drm_heap.h>
 #include <linux/dma-buf.h>
 #include <linux/file.h>
 #include <linux/fs.h>
@@ -809,8 +810,8 @@ int drm_gem_objects_lookup(struct drm_file *filp, void __user *bo_handles,
 	if (!count)
 		return 0;
 
-	objs = kvmalloc_array(count, sizeof(struct drm_gem_object *),
-			     GFP_KERNEL | __GFP_ZERO);
+	/* The exported API transfers the vector to a kvfree() caller. */
+	objs = mallocarray(count, sizeof(*objs), M_DRMHEAP, M_WAITOK | M_ZERO);
 	if (!objs)
 		return -ENOMEM;
 

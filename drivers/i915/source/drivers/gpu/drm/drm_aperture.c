@@ -2,6 +2,9 @@
 
 #include <linux/aperture.h>
 #include <drm/drm_bar.h>
+#include "../../../reclaim/fb_range.h"
+#include <sys/module.h>
+MODULE_DEPEND(drmn, fb_range, 1, 1, 1);
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 
@@ -170,7 +173,7 @@ EXPORT_SYMBOL(devm_aperture_acquire_from_firmware);
 int drm_aperture_remove_conflicting_framebuffers(resource_size_t base, resource_size_t size,
 						 const struct drm_driver *req_driver)
 {
-	return aperture_remove_conflicting_devices(base, size, req_driver->name);
+	return -fb_evict_range(base, size);
 }
 EXPORT_SYMBOL(drm_aperture_remove_conflicting_framebuffers);
 

@@ -7,7 +7,7 @@
 MALLOC_DEFINE(M_I915VM, "i915vm", "i915 native GEM backing");
 extern int i915_native_vm;
 
-#define FB_VM_GRAB 16
+#define FB_VM_GRAB 32
 #include "i915_freebsd_index.h"
 
 struct fb_writer {
@@ -104,18 +104,21 @@ static void fb_drop_pages(struct sg_table *st, vm_object_t mapping,
  * the bounded suffix. The pager handles lock drops and iterator resets.
  */
 static unsigned int fb_grab(vm_object_t mapping, vm_pindex_t start,
-			    vm_page_t *pages, unsigned int count)
+			    vm_page_t *pages, unsigned int count, bool *resident)
 {
 	const int flags = VM_ALLOC_NORMAL | VM_ALLOC_NOBUSY | VM_ALLOC_WIRED;
 	struct pctrie_iter iter;
 	unsigned int i;
 
-	for (i = 0; i < count; i++)
+	for (i = 0; *resident && i < count; i++)
 		if (vm_page_grab_valid_unlocked(&pages[i], mapping, start + i,
 		    flags | VM_ALLOC_NOCREAT) != VM_PAGER_OK)
 			break;
 	if (i == count)
 		return i;
+	/* On first population most batches miss. Keep the pager's locked
+	 * valid-page lookup for subsequent batches, including resident pages. */
+	*resident = false;
 	VM_OBJECT_WLOCK(mapping);
 	vm_page_iter_init(&iter, mapping);
 	for (; i < count; i++)
@@ -137,6 +140,7 @@ static struct sg_table *fb_build_pages(vm_object_t mapping, size_t bytes,
 	vm_page_t pages[FB_VM_GRAB];
 	vm_pindex_t at = 0, count = bytes >> PAGE_SHIFT;
 	unsigned int i, got, need;
+	bool resident = true;
 
 	if (!count || count > UINT_MAX || bytes % PAGE_SIZE ||
 	    limit < PAGE_SIZE || limit % PAGE_SIZE || mapping->type != OBJT_SWAP)
@@ -152,7 +156,7 @@ static struct sg_table *fb_build_pages(vm_object_t mapping, size_t bytes,
 	w.remaining = count;
 	while (at < count) {
 		need = MIN(count - at, FB_VM_GRAB);
-		got = fb_grab(mapping, at, pages, need);
+		got = fb_grab(mapping, at, pages, need, &resident);
 		for (i = 0; i < got; i++)
 			if (!fb_append(&w, pages[i]))
 				break;
@@ -180,10 +184,11 @@ static int fb_init_data(vm_object_t mapping, const u8 *src, size_t bytes)
 	vm_page_t pages[FB_VM_GRAB];
 	vm_pindex_t at = 0;
 	unsigned int i, got, need;
+	bool resident = true;
 
 	while (bytes) {
 		need = MIN(atop(round_page(bytes)), FB_VM_GRAB);
-		got = fb_grab(mapping, at, pages, need);
+		got = fb_grab(mapping, at, pages, need, &resident);
 		for (i = 0; i < got; i++) {
 			size_t n = MIN(bytes, PAGE_SIZE);
 			void *dst = (void *)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(pages[i]));

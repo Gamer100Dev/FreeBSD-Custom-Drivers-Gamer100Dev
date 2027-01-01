@@ -367,7 +367,7 @@ static bool has_gmbus_irq(struct drm_i915_private *i915)
 
 static int gmbus_wait(struct drm_i915_private *i915, u32 status, u32 irq_en)
 {
-	DEFINE_WAIT(wait);
+	struct drm_sleep wait = {0};
 	u32 gmbus2;
 	int ret;
 
@@ -378,7 +378,8 @@ static int gmbus_wait(struct drm_i915_private *i915, u32 status, u32 irq_en)
 	if (!has_gmbus_irq(i915))
 		irq_en = 0;
 
-	add_wait_queue(&i915->display.gmbus.wait_queue, &wait);
+	drm_sleep_arm(&i915->display.gmbus.wait_queue, &wait,
+	    TASK_UNINTERRUPTIBLE);
 	intel_de_write_fw(i915, GMBUS4(i915), irq_en);
 
 	status |= GMBUS_SATOER;
@@ -389,7 +390,7 @@ static int gmbus_wait(struct drm_i915_private *i915, u32 status, u32 irq_en)
 			       50);
 
 	intel_de_write_fw(i915, GMBUS4(i915), 0);
-	remove_wait_queue(&i915->display.gmbus.wait_queue, &wait);
+	drm_sleep_end(&i915->display.gmbus.wait_queue, &wait);
 
 	if (gmbus2 & GMBUS_SATOER)
 		return -ENXIO;
@@ -400,7 +401,7 @@ static int gmbus_wait(struct drm_i915_private *i915, u32 status, u32 irq_en)
 static int
 gmbus_wait_idle(struct drm_i915_private *i915)
 {
-	DEFINE_WAIT(wait);
+	struct drm_sleep wait = {0};
 	u32 irq_enable;
 	int ret;
 
@@ -409,13 +410,14 @@ gmbus_wait_idle(struct drm_i915_private *i915)
 	if (has_gmbus_irq(i915))
 		irq_enable = GMBUS_IDLE_EN;
 
-	add_wait_queue(&i915->display.gmbus.wait_queue, &wait);
+	drm_sleep_arm(&i915->display.gmbus.wait_queue, &wait,
+	    TASK_UNINTERRUPTIBLE);
 	intel_de_write_fw(i915, GMBUS4(i915), irq_enable);
 
 	ret = intel_de_wait_fw(i915, GMBUS2(i915), GMBUS_ACTIVE, 0, 10);
 
 	intel_de_write_fw(i915, GMBUS4(i915), 0);
-	remove_wait_queue(&i915->display.gmbus.wait_queue, &wait);
+	drm_sleep_end(&i915->display.gmbus.wait_queue, &wait);
 
 	return ret;
 }

@@ -36,6 +36,7 @@
 #include "gt/sysfs_engines.h"
 
 #include "i915_drv.h"
+#include "i915_controls.h"
 #include "i915_sysfs.h"
 
 #ifdef __FreeBSD__
@@ -187,7 +188,7 @@ void i915_setup_sysfs(struct drm_i915_private *dev_priv)
 	}
 #endif /* __linux__ */
 
-	dev_priv->sysfs_gt = kobject_create_and_add("gt", &kdev->kobj);
+	dev_priv->sysfs_gt = i915_control_dir(&kdev->kobj, "gt");
 	if (!dev_priv->sysfs_gt)
 		drm_warn(&dev_priv->drm,
 			 "failed to register GT sysfs directory\n");
@@ -211,10 +212,10 @@ void i915_teardown_sysfs(struct drm_i915_private *dev_priv)
 	device_remove_bin_file(kdev, &dpf_attrs_1);
 	device_remove_bin_file(kdev, &dpf_attrs);
 
-	kobject_put(dev_priv->sysfs_gt);
+	i915_control_free(dev_priv->sysfs_gt);
 #else
 	intel_engines_remove_sysfs(dev_priv);
-	kobject_put(dev_priv->sysfs_gt);
+	i915_control_free(dev_priv->sysfs_gt);
 	dev_priv->sysfs_gt = NULL;
 #endif
 }

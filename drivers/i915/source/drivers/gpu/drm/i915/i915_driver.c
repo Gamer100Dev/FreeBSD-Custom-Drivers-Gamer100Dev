@@ -91,8 +91,10 @@
 
 #include "i915_debugfs.h"
 #include "i915_driver.h"
+#include "i915_pci.h"
 #include "i915_drm_client.h"
 #include "i915_drv.h"
+#include <drm/drm_native_owner.h>
 #include "i915_file_private.h"
 #include "i915_getparam.h"
 #include "i915_hwmon.h"
@@ -117,13 +119,16 @@
 
 #ifdef __FreeBSD__
 #ifdef I915_FREEBSD_DIAG
-#define I915_CUSTOM_OPTIONS "opts=abs-sync,scanout-clock,early-stop,slpc-pulse,fb-pager,fb-callout,fb-wait,fb-active,fb-fw,fb-ids,fb-slpc,fb-shmem,fb-g2h,fb-destroy,fb-ack,uc-stop,fb-vm,fb-defer,fb-complete,fb-ticks,fb-array,fb-ppgtt,fb-index,fb-fences,fb-copy,fb-rq,fb-large,fb-free,fb-hash,fb-uma,fb-exec,local-spin,native-retire,frame,paired-pm,relay,latency,pm-count,guc-pipe,ct-edge,exec-cache,pipeline,irq-route,vmgrab,sg-pages,wait-cache,rps-clock,gt-sysctl,wq-highpri,rps-diag build="
+#define I915_CUSTOM_OPTIONS "opts=fb-devfs,slpc-recheck,giant-wait,pipe-guard,fb-owner,fb-event,fb-map,fb-jobs,fb-report,fb-waitq,stream,fb-sleepq,abs-sync,scanout-clock,early-stop,slpc-pulse,fb-pager,fb-callout,fb-wait,fb-active,fb-fw,fb-ids,fb-slpc,fb-shmem,fb-g2h,fb-destroy,fb-ack,uc-stop,fb-vm,fb-defer,fb-complete,fb-ticks,fb-array,fb-ppgtt,fb-index,fb-fences,fb-copy,fb-rq,fb-large,fb-free,fb-hash,fb-uma,fb-exec,local-spin,native-retire,frame,paired-pm,relay,latency,pm-count,guc-pipe,ct-edge,exec-cache,pipeline,irq-route,vmgrab,sg-pages,wait-cache,rps-clock,gt-sysctl,wq-highpri,rps-diag build="
 #else
-#define I915_CUSTOM_OPTIONS "opts=abs-sync,scanout-clock,early-stop,slpc-pulse,fb-pager,fb-callout,fb-wait,fb-active,fb-fw,fb-ids,fb-slpc,fb-shmem,fb-g2h,fb-destroy,fb-ack,uc-stop,fb-vm,fb-defer,fb-complete,fb-ticks,fb-array,fb-ppgtt,fb-index,fb-fences,fb-copy,fb-rq,fb-large,fb-free,fb-hash,fb-uma,fb-exec,local-spin,native-retire,frame,paired-pm,relay,latency,pm-count,guc-pipe,ct-edge,exec-cache,pipeline,irq-route,vmgrab,sg-pages,wait-cache,rps-clock,gt-sysctl,wq-highpri build="
+#define I915_CUSTOM_OPTIONS "opts=fb-devfs,slpc-recheck,giant-wait,pipe-guard,fb-owner,fb-event,fb-map,fb-jobs,fb-report,fb-waitq,stream,fb-sleepq,abs-sync,scanout-clock,early-stop,slpc-pulse,fb-pager,fb-callout,fb-wait,fb-active,fb-fw,fb-ids,fb-slpc,fb-shmem,fb-g2h,fb-destroy,fb-ack,uc-stop,fb-vm,fb-defer,fb-complete,fb-ticks,fb-array,fb-ppgtt,fb-index,fb-fences,fb-copy,fb-rq,fb-large,fb-free,fb-hash,fb-uma,fb-exec,local-spin,native-retire,frame,paired-pm,relay,latency,pm-count,guc-pipe,ct-edge,exec-cache,pipeline,irq-route,vmgrab,sg-pages,wait-cache,rps-clock,gt-sysctl,wq-highpri build="
 #endif
 static char i915_custom_build[] =
-	"6.12.110_3+fb-native.r023 drm-base=0cd627d freebsd=b003468+tasklet "
+	"6.12.110_3+fb-native.r035 drm-base=0cd627d freebsd=b003468+tasklet "
 	I915_CUSTOM_OPTIONS __DATE__;
+int i915_pipe_guard = 1;
+SYSCTL_INT(_hw_dri, OID_AUTO, i915_pipe_guard, CTLFLAG_RWTUN,
+    &i915_pipe_guard, 0, "ADL-P fixed refresh atomic update guard (0 uses legacy timing)");
 int i915_precise_vblank;
 SYSCTL_INT(_hw_dri, OID_AUTO, i915_precise_vblank, CTLFLAG_RDTUN,
     &i915_precise_vblank, 0, "Use precise monotonic scanout timestamps");
@@ -148,6 +153,9 @@ struct drm_i915_private *i915_native_device;
 int i915_guc_coalesce = 1;
 int i915_native_vm = 1;
 int i915_async_reap = 1;
+int i915_stream_reap = 1;
+SYSCTL_INT(_hw_dri, OID_AUTO, i915_stream_reap, CTLFLAG_RW,
+    &i915_stream_reap, 1, "Defer bounded cleanup for 16-32 MiB shmem creates");
 unsigned int i915_prefault_pages = 64;
 SYSCTL_UINT(_hw_dri, OID_AUTO, i915_prefault_pages, CTLFLAG_RW,
     &i915_prefault_pages, 0, "Maximum GEM fault pages (1..512, otherwise 64)");
@@ -655,7 +663,6 @@ static int native_read(SYSCTL_HANDLER_ARGS)
 	bool host;
 	int err;
 
-	linux_set_current(curthread);
 	s = sbuf_new_auto();
 	if (!s)
 		return ENOMEM;
@@ -1034,7 +1041,7 @@ static void i915_driver_mmio_release(struct drm_i915_private *dev_priv)
 #include <linux/dma-private.h>
 /* Probe only, before mappings exist. Publish new constraints only after
  * tag creation and successful destruction of the old idle tag. */
-static int
+int
 i915_dma_limit(struct device *dev, uint64_t limit, bool coherent)
 {
 	struct linux_dma_priv *p = dev->dma_priv;
@@ -1459,8 +1466,12 @@ i915_driver_create(struct pci_dev *pdev, const struct pci_device_id *ent)
 		(struct intel_device_info *)ent->driver_data;
 	struct drm_i915_private *i915;
 
-	i915 = devm_drm_dev_alloc(&pdev->dev, &i915_drm_driver,
-				  struct drm_i915_private, drm);
+	/* FreeBSD releases PCI devres on final parent put. A parent
+	 * action dropping the initial DRM ref would wait on the same
+	 * parent ref that drm_dev_init acquired. Own it explicitly. */
+	CTASSERT(offsetof(struct drm_i915_private, drm) == 0);
+	i915 = (struct drm_i915_private *)drm_owner_alloc(&i915_drm_driver,
+	    &pdev->dev, sizeof(*i915));
 	if (IS_ERR(i915))
 		return i915;
 
@@ -1592,6 +1603,8 @@ out_runtime_pm_put:
 out_pci_disable:
 	pci_disable_device(pdev);
 	i915_probe_error(i915, "Device initialization failed (%d)\n", ret);
+	pci_set_drvdata(pdev, NULL);
+	drm_dev_put(&i915->drm);
 	return ret;
 }
 

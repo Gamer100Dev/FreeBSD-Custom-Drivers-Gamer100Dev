@@ -457,6 +457,60 @@ int intel_usecs_to_scanlines(const struct drm_display_mode *adjusted_mode,
 				1000 * adjusted_mode->crtc_htotal);
 }
 
+static inline ktime_t intel_pipe_time(void)
+{
+#ifdef __FreeBSD__
+	struct timespec ts;
+
+	/* getnanouptime() can return the same tick across a missed latch. */
+	nanouptime(&ts);
+	return (ktime_t)ts.tv_sec * NSEC_PER_SEC + ts.tv_nsec;
+#else
+	return ktime_get();
+#endif
+}
+
+#ifdef __FreeBSD__
+extern int i915_pipe_guard;
+
+/*
+ * FreeBSD leaves interrupts enabled across the register writes. Budget
+ * for late delivery without masking IRQs or sleeping in a critical section.
+ * Keep any existing extra undelayed-vblank margin. Limit the total window
+ * added by this policy to 1/16 of the active lines on short frames.
+ */
+static int
+adlp_guard_min(int original, int start, int normal, int guarded)
+{
+	int extra;
+
+	if (original <= 0 || start <= 0 || normal <= 0)
+		return original;
+	extra = min(guarded, start / 16) - normal;
+	return extra > 0 && extra < original ? original - extra : original;
+}
+
+static int
+adlp_pipe_evade(struct intel_vblank_evade_ctx *evade,
+		const struct drm_display_mode *mode)
+{
+	int line;
+
+	evade->min = adlp_guard_min(evade->min, evade->vblank_start,
+	    intel_usecs_to_scanlines(mode, VBLANK_EVASION_TIME_US),
+	    intel_usecs_to_scanlines(mode, 600));
+	/*
+	 * Safe scanlines require no waiter registration. Near the latch,
+	 * the existing helper arms the waiter and reads the scanline again
+	 * before sleeping, including when the interrupt just arrived.
+	 */
+	line = intel_get_crtc_scanline(evade->crtc);
+	if (line >= 0 && (line < evade->min || line > evade->max))
+		return line;
+	return intel_vblank_evade(evade);
+}
+#endif
+
 /**
  * intel_pipe_update_start() - start update of a set of display registers
  * @state: the atomic state
@@ -525,16 +579,26 @@ void intel_pipe_update_start(struct intel_atomic_state *state,
 	local_irq_disable();
 #endif
 
+	trace_intel_pipe_update_start(crtc);
+#ifdef __FreeBSD__
+	if (IS_ALDERLAKE_P(dev_priv) && READ_ONCE(i915_pipe_guard) &&
+	    !(crtc->mode_flags & I915_MODE_FLAG_VRR) &&
+	    !intel_crtc_needs_modeset(new_crtc_state) &&
+	    !(old_crtc_state->hw.adjusted_mode.flags & DRM_MODE_FLAG_INTERLACE) &&
+	    !new_crtc_state->update_m_n && !new_crtc_state->update_lrr &&
+	    !intel_color_uses_dsb(new_crtc_state) && !evade.need_vlv_dsi_wa &&
+	    evade.min > 0 && evade.max > 0)
+		scanline = adlp_pipe_evade(&evade, &old_crtc_state->hw.adjusted_mode);
+	else
+#endif
+		scanline = intel_vblank_evade(&evade);
+
 	crtc->debug.min_vbl = evade.min;
 	crtc->debug.max_vbl = evade.max;
-	trace_intel_pipe_update_start(crtc);
-
-	scanline = intel_vblank_evade(&evade);
-
 	drm_crtc_vblank_put(&crtc->base);
 
 	crtc->debug.scanline_start = scanline;
-	crtc->debug.start_vbl_time = ktime_get();
+	crtc->debug.start_vbl_time = intel_pipe_time();
 	crtc->debug.start_vbl_count = intel_crtc_get_vblank_counter(crtc);
 
 	trace_intel_pipe_update_vblank_evaded(crtc);
@@ -544,6 +608,8 @@ irq_disable:
 #ifdef __linux__
 	local_irq_disable();
 #elif defined(__FreeBSD__)
+	/* No sample was taken. Do not compare the previous commit's count. */
+	crtc->debug.start_vbl_count = 0;
 	return;
 #endif
 }
@@ -612,7 +678,7 @@ void intel_pipe_update_end(struct intel_atomic_state *state,
 	enum pipe pipe = crtc->pipe;
 	int scanline_end = intel_get_crtc_scanline(crtc);
 	u32 end_vbl_count = intel_crtc_get_vblank_counter(crtc);
-	ktime_t end_vbl_time = ktime_get();
+	ktime_t end_vbl_time = intel_pipe_time();
 	struct drm_i915_private *dev_priv = to_i915(crtc->base.dev);
 
 	if (new_crtc_state->do_async_flip)

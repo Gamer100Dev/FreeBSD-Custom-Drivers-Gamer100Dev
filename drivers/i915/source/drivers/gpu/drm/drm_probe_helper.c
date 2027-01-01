@@ -867,7 +867,8 @@ out:
  */
 bool drm_kms_helper_is_poll_worker(void)
 {
-	struct work_struct *work = current_work();
+	/* Threads outside a work item need no compatibility task allocation. */
+	struct work_struct *work = drm_job_current();
 
 	return work && work->func == output_poll_execute;
 }

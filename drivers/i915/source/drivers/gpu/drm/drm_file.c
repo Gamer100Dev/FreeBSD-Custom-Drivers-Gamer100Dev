@@ -32,6 +32,8 @@
  */
 
 #include <linux/anon_inodes.h>
+#include <drm/drm_caller.h>
+#include <drm/drm_mapping_file.h>
 #include <linux/dma-fence.h>
 #include <linux/file.h>
 #include <linux/module.h>
@@ -143,8 +145,8 @@ struct drm_file *drm_file_alloc(struct drm_minor *minor)
 #ifdef __linux__
 	rcu_assign_pointer(file->pid, get_pid(task_tgid(current)));
 #elif defined(__FreeBSD__)
-	// BSDFIXME: No task_tgid() support.
-	file->pid = get_pid(task_pid(current));
+	/* Keep the same thread identity as the master permission check. */
+	file->pid = curthread->td_tid;
 #endif
 	file->minor = minor;
 
@@ -239,7 +241,7 @@ void drm_file_free(struct drm_file *file)
 	dev = file->minor->dev;
 
 	drm_dbg_core(dev, "comm=\"%s\", pid=%d, dev=0x%lx, open_count=%d\n",
-		     current->comm, task_pid_nr(current),
+		     DRM_CALLER_NAME, DRM_CALLER_TID,
 		     (long)old_encode_dev(file->minor->kdev->devt),
 		     atomic_read(&dev->open_count));
 
@@ -326,7 +328,7 @@ int drm_open_helper(struct file *filp, struct drm_minor *minor)
 		return -EINVAL;
 
 	drm_dbg_core(dev, "comm=\"%s\", pid=%d, minor=%d\n",
-		     current->comm, task_pid_nr(current), minor->index);
+		     DRM_CALLER_NAME, DRM_CALLER_TID, minor->index);
 
 	priv = drm_file_alloc(minor);
 	if (IS_ERR(priv))
@@ -368,7 +370,7 @@ int drm_open(struct inode *inode, struct file *filp)
 	struct drm_minor *minor;
 	int retcode;
 
-	minor = drm_minor_acquire(&drm_minors_xa, iminor(inode));
+	minor = drm_open_minor(inode);
 	if (IS_ERR(minor))
 		return PTR_ERR(minor);
 
@@ -449,12 +451,27 @@ EXPORT_SYMBOL(drm_release);
 
 void drm_file_update_pid(struct drm_file *filp)
 {
+#ifdef __FreeBSD__
+	/* task_pid() here denotes a numeric FreeBSD TID. There is no
+	 * reference or object to retire when two submitters share an fd.
+	 * Render nodes cannot become master. Their ID is diagnostic only. */
+	const pid_t tid = curthread->td_tid;
+	struct drm_device *dev = filp->minor->dev;
+
+	if (READ_ONCE(filp->pid) == tid || READ_ONCE(filp->was_master))
+		return;
+	if (drm_is_render_client(filp)) {
+		WRITE_ONCE(filp->pid, tid);
+		return;
+	}
+	/* Serialize primary-node handoffs with drm_set_master(). */
+	mutex_lock(&dev->master_mutex);
+	if (!filp->was_master)
+		WRITE_ONCE(filp->pid, tid);
+	mutex_unlock(&dev->master_mutex);
+#else
 	struct drm_device *dev;
-#ifdef __linux__
 	struct pid *pid, *old;
-#elif defined(__FreeBSD__)
-	pid_t pid, old;
-#endif
 
 	/*
 	 * Master nodes need to keep the original ownership in order for
@@ -464,37 +481,24 @@ void drm_file_update_pid(struct drm_file *filp)
 	if (filp->was_master)
 		return;
 
-#ifdef __linux__
 	pid = task_tgid(current);
-#elif defined(__FreeBSD__)
-	// BSDFIXME: No task_tgid() support.
-	pid = task_pid(current);
-#endif
 
 	/*
 	 * Quick unlocked check since the model is a single handover followed by
 	 * exclusive repeated use.
 	 */
-#ifdef __linux__
 	if (pid == rcu_access_pointer(filp->pid))
-#elif defined(__FreeBSD__)
-	if (pid == filp->pid)
-#endif
 		return;
 
 	dev = filp->minor->dev;
 	mutex_lock(&dev->filelist_mutex);
 	get_pid(pid);
-#ifdef __linux__
 	old = rcu_replace_pointer(filp->pid, pid, 1);
-#elif defined(__FreeBSD__)
-	old = filp->pid;
-	filp->pid = pid;
-#endif
 	mutex_unlock(&dev->filelist_mutex);
 
 	synchronize_rcu();
 	put_pid(old);
+#endif
 }
 
 /**
@@ -646,7 +650,7 @@ __poll_t drm_poll(struct file *filp, struct poll_table_struct *wait)
 	struct drm_file *file_priv = filp->private_data;
 	__poll_t mask = 0;
 
-	poll_wait(filp, &file_priv->event_wait, wait);
+	drm_event_watch(filp, &file_priv->event_wait, wait);
 
 	if (!list_empty(&file_priv->event_list))
 		mask |= EPOLLIN | EPOLLRDNORM;
@@ -1026,7 +1030,7 @@ struct file *mock_drm_getfile(struct drm_minor *minor, unsigned int flags)
 	if (IS_ERR(priv))
 		return ERR_CAST(priv);
 
-	file = anon_inode_getfile("drm", dev->driver->fops, priv, flags);
+	file = drm_mapping_file(dev->driver->fops, priv);
 	if (IS_ERR(file)) {
 		drm_file_free(priv);
 		return file;
