@@ -1,0 +1,77 @@
+--- a/src/joystick/bsd/SDL_bsdjoystick.c
++++ b/src/joystick/bsd/SDL_bsdjoystick.c
+@@ -29,6 +29,7 @@
+  * Maintainer: <vedge at csoft.org>
+  */
+ 
++#include "SDL_timer.h"
+ #include <sys/param.h>
+ #include <sys/stat.h>
+ 
+@@ -179,6 +180,9 @@
+     char *name; /* "SideWinder 3D Pro" or whatever */
+     SDL_JoystickGUID guid;
+     dev_t devnum;
++#ifdef __FreeBSD__
++    struct timespec created;
++#endif
+     struct SDL_joylist_item *next;
+ } SDL_joylist_item;
+ 
+@@ -269,7 +273,7 @@
+     int fd;
+     int i;
+ 
+-    fd = open(path, O_RDONLY | O_CLOEXEC);
++    fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+     if (fd == -1) {
+         SDL_SetError("%s: %s", path, strerror(errno));
+         return NULL;
+@@ -469,6 +473,9 @@
+     }
+ 
+     item->devnum = sb.st_rdev;
++#ifdef __FreeBSD__
++    item->created = sb.st_birthtim;
++#endif
+     item->path = SDL_strdup(path);
+     item->name = name;
+     item->guid = guid;
+@@ -527,6 +534,37 @@
+ 
+ static void BSD_JoystickDetect(void)
+ {
++#ifdef __FreeBSD__
++    static Uint64 next_scan;
++    const Uint64 now = SDL_GetTicks64();
++    SDL_joylist_item **link = &SDL_joylist, *prev = NULL;
++    int i;
++    char path[32];
++
++    if (now < next_scan) return;
++    next_scan = now + 500;
++    /* devfs may reuse a unit immediately after a cable reconnect. */
++    while (*link) {
++        SDL_joylist_item *item = *link;
++        struct stat sb;
++        if (stat(item->path, &sb) == 0 && sb.st_rdev == item->devnum &&
++            sb.st_birthtim.tv_sec == item->created.tv_sec &&
++            sb.st_birthtim.tv_nsec == item->created.tv_nsec) {
++            prev = item;
++            link = &item->next;
++            continue;
++        }
++        *link = item->next;
++        if (item == SDL_joylist_tail) SDL_joylist_tail = prev;
++        --numjoysticks;
++        SDL_PrivateJoystickRemoved(item->device_instance);
++        FreeJoylistItem(item);
++    }
++    for (i = 0; i < MAX_UHID_JOYS; ++i) {
++        SDL_snprintf(path, sizeof(path), "/dev/uhid%d", i);
++        MaybeAddDevice(path);
++    }
++#endif
+ }
+ 
+ static SDL_joylist_item *JoystickByDevIndex(int device_index)

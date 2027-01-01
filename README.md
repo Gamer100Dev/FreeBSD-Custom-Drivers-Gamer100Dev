@@ -20,6 +20,7 @@ This builds the custom GENERIC kernel, Intel graphics, MT7902 Wi-Fi and Bluetoot
 | MediaTek MT7902 companion USB Bluetooth | `ng_ubt` with `mt7902bt` | [Firmware helper](tools/mt7902bt.c) | [Bluetooth setup](docs/mt7902-bluetooth.md) |
 | Realtek RTL8822BU USB Wi-Fi (`0bda:b812`) | `if_rtw88_native` | [Native RTW88 driver](drivers/rtw88/native) | [Boot and USB hotplug](docs/NATIVE-RTW88-AUTOSTART.md) |
 | Wired Sony Sixaxis/DualShock 3 (`054c:0268`) | `ps3joy` | [PS3 controller driver](drivers/ps3joy) | [Input checks and SDL2 setup](docs/DRIVER-VALIDATION.md#wired-sony-controller) |
+| Bluetooth DualShock 3 | patched btsixad | [Build helper](tools/build-btsixad.sh) | [Firefox, Wine and rumble](docs/ROAMING-AND-CONTROLLERS.md#dualshock-3-over-bluetooth-with-firefox-and-wine) |
 
 The [RTW88 LinuxKPI implementation](drivers/rtw88/linuxkpi) is also available for comparison. The previous driver paths remain accessible through symlinks.
 

@@ -73,6 +73,7 @@ port=/usr/ports/devel/sdl20
 sudo make -C "$port" patch
 srcdir=$(make -C "$port" -V WRKSRC)
 sudo patch -d "$srcdir" -p1 < patches/sdl2/0001-freebsd-dualshock3-rumble.patch
+sudo patch -d "$srcdir" -p1 < patches/sdl2/0002-freebsd-uhid-hotplug.patch
 sudo make -C "$port" reinstall
 ```
 
@@ -94,3 +95,60 @@ sudo sh tools/ps3joy-pair.sh ugen0.2 ubt0hci
 Unplug USB, press **PS**, then check for `/dev/btsixa*`. Pairing changes which host the pad reconnects to. With multiple Bluetooth adapters, set `btsixad_bdaddr` to the chosen host address and restart the service. To automatically pair genuine Sony pads whenever plugged in, the package supports the opt-in setting `sudo sysrc btsixad_pair=YES`; set `btsixad_bdaddr` first on a multi-adapter machine. Wireless input is provided by btsixad through its virtual HID device. The wired rumble test addresses the USB driver.
 
 [FreeBSD btsixad manual](https://man.freebsd.org/cgi/man.cgi?query=btsixad&sektion=8)
+
+## DualShock 3 over Bluetooth with Firefox and Wine
+
+The patches target FreeBSD 15, btsixad 0.1.1 and SDL 2.32.10. Install the stock
+btsixad package first for its rc.d script and devd rules. The build helper
+verifies the FreeBSD port's SHA-256 before extraction. It also accepts a local
+source archive as its first argument. Run from the repository root.
+
+```sh
+sh tools/build-btsixad.sh
+sudo service btsixad stop
+sudo cp -p /usr/local/sbin/btsixad /usr/local/sbin/btsixad.stock
+sudo install -m 555 -o root -g wheel ./btsixad-ds3 /usr/local/sbin/btsixad
+sudo sysrc btsixad_uhid_min=8
+```
+
+Set the following in `/etc/rc.conf.d/btsixad`. Replace the placeholders with
+your desktop login and **the controller's own Bluetooth address**. Find the
+remote address with `hccontrol -n ubt0hci read_connection_list` while connecting.
+The host address used for USB pairing is different.
+
+```sh
+export BTSIXAD_USER='your-login'
+export BTSIXAD_EVDEV='controller-address'
+```
+
+For controllers missing the SDP identification attributes, add
+`export BTSIXAD_USB_DS3='controller-address'` only for a known USB-paired pad.
+For controllers that repeatedly pulse Down during a hold, optionally add
+`export BTSIXAD_DOWN_FILTER='controller-address'`. After two matching cycles the
+filter bridges gaps up to 140 ms. Repeated taps at that cadence can merge.
+
+Start with `sudo service btsixad start`, unplug the cable and press PS.
+The new evdev node is accessible to the configured user. It carries input
+while the raw HID reader is closed, which can increase battery use. Open a
+gamepad-capable site in Firefox, focus the page and press a button.
+
+The BSD SDL backend uses the raw UHID device for input and a separate output
+handle for rumble. Bluetooth doubles low-frequency amplitude up to full scale
+and adds a minimum large-motor effect for small-motor commands.
+Build the mapping helper using the compiler command in `tools/ps3joy-sdl2.c`.
+Run it with the controller connected before opening the game. It prints an
+SDL_GAMECONTROLLERCONFIG entry or launches a command passed as arguments.
+
+An SDL build with both evdev and UHID can list the same controller twice.
+For Wine use a private BSD UHID build with the two SDL patches above and
+check the controller list in the game's prefix. Keep the system SDL
+library in place for other applications. The evdev layout has six axes
+and differs from UHID. Its SDL2 mapping on the tested FreeBSD build is
+
+```text
+05006e054c0500006802000001000000,FreeBSD DualShock 3,a:b0,b:b1,x:b3,y:b2,leftshoulder:b4,rightshoulder:b5,back:b8,start:b9,guide:b10,leftstick:b11,rightstick:b12,dpup:b13,dpdown:b14,dpleft:b15,dpright:b16,leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,platform:FreeBSD,
+```
+
+To roll back, stop btsixad, restore the saved stock binary and previous
+rc configuration, then start the service. Package upgrades can replace
+the patched binary. Remove private SDL overrides to restore system SDL.

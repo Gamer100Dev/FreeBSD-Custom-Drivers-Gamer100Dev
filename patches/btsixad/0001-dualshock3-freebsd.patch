@@ -1,0 +1,295 @@
+--- a/btsixad/device.c
++++ b/btsixad/device.c
+@@ -21,10 +21,91 @@
+ #include <dev/usb/usbhid.h>
+ 
+ 
++#include <dev/evdev/uinput.h>
++#include <sys/ioctl.h>
++#include <sys/stat.h>
++#include <fcntl.h>
++#include <pwd.h>
++
++static const int keys[] = {
++    BTN_SELECT, BTN_THUMBL, BTN_THUMBR, BTN_START,
++    BTN_DPAD_UP, BTN_DPAD_RIGHT, BTN_DPAD_DOWN, BTN_DPAD_LEFT,
++    BTN_TL2, BTN_TR2, BTN_TL, BTN_TR, BTN_NORTH, BTN_EAST,
++    BTN_SOUTH, BTN_WEST, BTN_MODE
++};
++static const int axes[] = {ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ};
++
++static int mirror_open(struct device *d)
++{
++    const char *address = getenv("BTSIXAD_EVDEV");
++    const char *owner = getenv("BTSIXAD_USER");
++    bdaddr_t target;
++    if (!address || !owner || !bt_aton(address, &target) ||
++        !bdaddr_same(&target, &d->bdaddr))
++        return -1;
++    struct passwd pw, *result;
++    char storage[8192];
++    if (getpwnam_r(owner, &pw, storage, sizeof storage, &result) || !result)
++        return -1;
++    int fd = open("/dev/uinput", O_WRONLY | O_CLOEXEC);
++    int event = -1;
++    struct uinput_setup setup = {
++        .id = { BUS_BLUETOOTH, 0x054c, 0x0268, 1 },
++        .name = "FreeBSD DualShock 3"
++    };
++    if (fd < 0 || ioctl(fd, UI_DEV_SETUP, &setup) ||
++        ioctl(fd, UI_SET_EVBIT, EV_KEY) || ioctl(fd, UI_SET_EVBIT, EV_ABS))
++        goto fail;
++    for (unsigned i = 0; i < sizeof keys / sizeof *keys; ++i)
++        if (ioctl(fd, UI_SET_KEYBIT, keys[i])) goto fail;
++    for (unsigned i = 0; i < sizeof axes / sizeof *axes; ++i) {
++        struct uinput_abs_setup a = { .code = axes[i],
++            .absinfo = { .maximum = 255, .value = i < 4 ? 128 : 0 } };
++        if (ioctl(fd, UI_SET_ABSBIT, axes[i]) || ioctl(fd, UI_ABS_SETUP, &a))
++            goto fail;
++    }
++    char node[32], path[64], name[80] = {0};
++    if (ioctl(fd, UI_DEV_CREATE) || ioctl(fd, UI_GET_SYSNAME(sizeof node), node))
++        goto fail;
++    snprintf(path, sizeof path, "/dev/input/%s", node);
++    event = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
++    if (event < 0 || ioctl(event, EVIOCGNAME(sizeof name), name) < 0 ||
++        strcmp(name, setup.name) || fchmod(event, 0600) ||
++        fchown(event, pw.pw_uid, (gid_t)-1)) goto fail;
++    close(event);
++    syslog(LOG_NOTICE, "DualShock 3 evdev enabled on %s", path);
++    return fd;
++fail:
++    syslog(LOG_WARNING, "DualShock 3 evdev unavailable: %m");
++    if (event >= 0) close(event);
++    if (fd >= 0) close(fd);
++    return -1;
++}
++
++static void mirror_report(int fd, const unsigned char *b)
++{
++    struct input_event events[24] = {0};
++    unsigned n = 0;
++    for (unsigned i = 0; i < 17; ++i)
++        events[n++] = (struct input_event){ .type = EV_KEY, .code = keys[i],
++            .value = (b[2 + i / 8] >> (i % 8)) & 1 };
++    for (unsigned i = 0; i < 6; ++i)
++        events[n++] = (struct input_event){ .type = EV_ABS, .code = axes[i],
++            .value = b[i < 4 ? 6 + i : 14 + i] };
++    events[n++] = (struct input_event){ .type = EV_SYN, .code = SYN_REPORT };
++    (void)write(fd, events, n * sizeof(*events));
++}
++
+ static void
+ query_sdp(struct device* d)
+ {
+-    bdaddr_t l;
++    bdaddr_t l, paired;
++    const char *known = getenv("BTSIXAD_USB_DS3");
++    if (known && bt_aton(known, &paired) && bdaddr_same(&paired, &d->bdaddr)) {
++        d->sixaxis = 1;
++        d->model = "USB-paired DS3";
++        return;
++    }
+     bdaddr_copy(&l, &bdaddr);
+     void* xs = sdp_open(&l, &d->bdaddr);
+     if (!xs)
+@@ -45,8 +126,12 @@
+         SDP_ATTR_RANGE(0x0201, 0x0203),
+         SDP_ATTR_RANGE(0x0205, 0x0205)
+     };
+-    if (sdp_search(xs, 1, &serv, 2, ranges, 4, attrs))
+-        errc(1, sdp_error(xs), "sdp_search()");
++    if (sdp_search(xs, 1, &serv, 2, ranges, 4, attrs)) {
++        syslog(LOG_WARNING, "PnP query failed (%d)", sdp_error(xs));
++        sdp_close(xs);
++        d->sixaxis = 0;
++        return;
++    }
+     if (sdp_close(xs))
+         errx(1, "sdp_close()");
+ 
+@@ -75,7 +160,7 @@
+             sixaxis_leds(d, 1 << d->unit % 4, !opened);
+         else
+             sixaxis_leds(d, 0xf, 1);
+-        sixaxis_operational(d, opened || dflag > 2);
++        sixaxis_operational(d, d->mirror_fd >= 0 || opened || dflag > 2);
+     }
+ }
+ 
+@@ -371,11 +456,44 @@
+     return NULL;
+ }
+ 
++
++/* Only bridge repeated Down pulses on the configured pad. */
++struct down_filter { long start, release; int pressed, cycles; };
++static int stable_down(struct down_filter *f, int direction, long ms)
++{
++    if (direction && direction != 4) {
++        *f = (struct down_filter){0};
++        return direction;
++    }
++    if (direction == 4) {
++        if (!f->pressed) {
++            long cycle = ms - f->start, gap = ms - f->release;
++            if (f->release && cycle >= 155 && cycle <= 265 &&
++                gap >= 35 && gap <= 140) {
++                if (f->cycles < 2) ++f->cycles;
++            } else f->cycles = 0;
++            f->start = ms;
++            f->pressed = 1;
++        }
++        return 4;
++    }
++    if (f->pressed) {
++        f->pressed = 0;
++        f->release = ms;
++        if (ms - f->start > 190) f->cycles = 0;
++    }
++    return f->cycles == 2 && ms - f->release <= 140 ? 4 : 0;
++}
+ 
+ static void*
+ intr_run(void* d_void)
+ {
+     struct device* d = d_void;
++    struct down_filter filter = {0};
++    bdaddr_t target;
++    const char *address = getenv("BTSIXAD_DOWN_FILTER");
++    int filter_enabled = address && bt_aton(address, &target) &&
++        bdaddr_same(&target, &d->bdaddr);
+     unsigned char* buf = wm(malloc(DEVICE_MAX_REPORT_SIZE));
+     for (;;) {
+         unsigned char message;
+@@ -383,6 +501,15 @@
+         if (!recv_message(d, 0, &message, buf, &size))
+             break;
+         if (message == 0xa1) {
++            if (filter_enabled && d->sixaxis && size == 49 && buf[0] == 1) {
++                struct timespec t;
++                clock_gettime(CLOCK_MONOTONIC, &t);
++                int dir = stable_down(&filter, buf[2] >> 4,
++                    t.tv_sec * 1000L + t.tv_nsec / 1000000);
++                buf[2] = (buf[2] & 15) | (dir << 4);
++            }
++            if (d->mirror_fd >= 0 && size == 49 && buf[0] == 1)
++                mirror_report(d->mirror_fd, buf);
+             if (d->sixaxis)
+                 sixaxis_fixup(d, UHID_INPUT_REPORT, buf, size);
+             wp(pthread_mutex_lock(&d->mutex));
+@@ -426,6 +553,7 @@
+     wp(pthread_cond_init(&d->cond, &condattr));
+     wp(pthread_condattr_destroy(&condattr));
+ 
++    d->mirror_fd = mirror_open(d);
+     pthread_t ctrl_thread, intr_thread;
+     wp(pthread_create(&ctrl_thread, NULL, ctrl_run, d));
+     wp(pthread_create(&intr_thread, NULL, intr_run, d));
+@@ -467,5 +595,6 @@
+     wp(pthread_cond_destroy(&d->cond));
+     wp(pthread_mutex_destroy(&d->mutex));
+ 
++    if (d->mirror_fd >= 0) close(d->mirror_fd);
+     free(d->intr_report.data);
+ }
+--- a/btsixad/device.h
++++ b/btsixad/device.h
+@@ -20,6 +20,7 @@
+     bdaddr_t bdaddr;
+     int ctrl, intr;
+     // private, zero-initialized:
++    int mirror_fd;
+     int sixaxis;
+     const char* model;
+     struct descr* descr;
+--- a/btsixad/vuhid.c
++++ b/btsixad/vuhid.c
+@@ -7,6 +7,9 @@
+ #include <assert.h>
+ #include <err.h>
+ #include <grp.h>
++#include <pwd.h>
++#include <stdatomic.h>
++#include <dev/usb/usbhid.h>
+ #include <pthread.h>
+ #include <signal.h>
+ #include <stdlib.h>
+@@ -25,6 +28,9 @@
+ v_open(struct cuse_dev* dev, int fflags)
+ {
+     struct device* d = cuse_dev_get_priv0(dev);
++    /* SDL opens a separate output handle while holding the input handle. */
++    if ((fflags & CUSE_FFLAG_WRITE) && !(fflags & CUSE_FFLAG_READ))
++        return CUSE_ERR_NONE;
+     if (!device_open(d))
+         return CUSE_ERR_BUSY;
+     return CUSE_ERR_NONE;
+@@ -34,7 +40,8 @@
+ v_close(struct cuse_dev* dev, int fflags)
+ {
+     struct device* d = cuse_dev_get_priv0(dev);
+-    device_close(d);
++    if (fflags & CUSE_FFLAG_READ)
++        device_close(d);
+     return CUSE_ERR_NONE;
+ }
+ 
+@@ -95,6 +102,14 @@
+     int r = CUSE_ERR_INVALID;
+     unsigned char* buf = NULL;
+     switch (cmd) {
++    case USB_GET_DEVICEINFO: {
++        struct usb_device_info info = {
++            .udi_vendorNo = 0x054c, .udi_productNo = 0x0268,
++            .udi_vendor = "Sony", .udi_product = "DualShock 3 Bluetooth"
++        };
++        r = cuse_copy_out(&info, peer_data, sizeof info);
++        break;
++    }
+     case USB_GET_REPORT_ID: {
+         int id = d->descr->id;
+         r = cuse_copy_out(&id, peer_data, sizeof id);
+@@ -137,7 +152,27 @@
+         } else {
+             if (r = cuse_copy_in(m.ugd_data, buf, len))
+                 break;
++            if (d->sixaxis && kind == UHID_OUTPUT_REPORT && len == 49 && buf[0] == 1) {
++                /* Match the native Bluetooth LED packet and preserve motor bytes. */
++                /* Boost low motor amplitudes. Preserve stop and full scale. */
++                unsigned int strength = buf[5] * 2u;
++                if (buf[3] && strength < 100) {
++                    strength = 100;
++                    buf[4] = buf[2];
++                }
++                buf[5] = strength > 255 ? 255 : strength;
++                len = 36;
++                buf[10] = 2 << (d->unit % 4);
++                unsigned char *timer = buf + 26 - 5 * (d->unit % 4);
++                timer[0] = 0xff;
++                timer[1] = timer[4] = 0x80;
++            }
+             r = bthid_result(device_set_report(d, kind, buf, len));
++            if (kind == UHID_OUTPUT_REPORT && len == 36 && (buf[3] || buf[5])) {
++                static atomic_flag logged = ATOMIC_FLAG_INIT;
++                if (!atomic_flag_test_and_set(&logged))
++                    syslog(LOG_NOTICE, "First DS3 motor command result %d (0 means acknowledged)", r);
++            }
+         }
+         break;
+     }
+@@ -177,6 +212,14 @@
+ {
+     // Reading is sufficient for using the controller,
+     // writing allows setting LEDs and rumbling.
++    const char *owner = getenv("BTSIXAD_USER");
++    if (owner && *owner) {
++        struct passwd *pw = getpwnam(owner);
++        if (!pw)
++            errx(1, "Unknown BTSIXAD_USER");
++        user = pw->pw_uid;
++        mode = 0600;
++    }
+     struct group* gr = getgrnam("operator"); // like uhid
+     if (gr)
+         group = gr->gr_gid;
