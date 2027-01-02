@@ -2,6 +2,10 @@
 
 FreeBSD kernel drivers for Intel Alder Lake graphics, MediaTek MT7902 Wi-Fi and Bluetooth, Realtek RTL8822BU USB Wi-Fi, and wired Sony Sixaxis/DualShock 3 controllers.
 
+## Latest tested Intel graphics build
+
+[DRM-NATIVE r042](drivers/i915/r042) includes the five graphics modules, matching source patches, tests and checksums for the FreeBSD 15.2 amd64 build. The integrated installer below still builds r035.
+
 ## Build and install r035 with Desktop Essentials
 
 On a fresh FreeBSD 15.2-RELEASE amd64 installation with Git and sudo or doas, run as a regular user from the repository root.
